@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ExportOptions {
     /// true : copie des trames MP3 sans ré-encodage quand c'est possible.
     pub lossless: bool,
@@ -215,4 +215,35 @@ pub fn export_track(item: &ExportItem, opts: &ExportOptions, out_dir: &Path) -> 
         title_path = Some(p);
     }
     Ok(ExportResult { story: story_path, title: title_path, story_duration: c.outro_start - c.story_start, lossless })
+}
+
+/// Nom lisible à partir du nom de fichier : retire le numéro de piste en tête
+/// (« 01 - », « 3. », « 12_ »…) et remplace les soulignés.
+pub fn clean_title(stem: &str) -> String {
+    let s = stem.replace('_', " ");
+    let t = s.trim_start();
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    let rest = if digits > 0 && digits <= 3 {
+        let r = &t[digits..];
+        let r2 = r.trim_start_matches([' ', '-', '.', ')', '–', '—']);
+        if r2.len() < r.len() || r.is_empty() { r2 } else { t }
+    } else {
+        t
+    };
+    let out = rest.trim().to_string();
+    if out.is_empty() { stem.trim().to_string() } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_title;
+    #[test]
+    fn titles() {
+        assert_eq!(clean_title("01 - Le loup"), "Le loup");
+        assert_eq!(clean_title("3. Lila"), "Lila");
+        assert_eq!(clean_title("12_Le_chat"), "Le chat");
+        assert_eq!(clean_title("Partie 1"), "Partie 1");
+        assert_eq!(clean_title("1001 nuits"), "1001 nuits");
+        assert_eq!(clean_title("07"), "07");
+    }
 }

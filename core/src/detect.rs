@@ -59,7 +59,7 @@ pub struct TrackData<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DetectParams {
     /// L'intro doit commencer dans les N premières secondes.
     pub start_window: f64,

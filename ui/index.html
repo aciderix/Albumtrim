@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#141a2e" />
+  <title>AlbumTrim</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <button id="btn-back" class="icon-btn" title="Retour" hidden>&#8592;</button>
+    <div id="title-wrap">
+      <div id="app-title">Album<span>Trim</span></div>
+      <div id="subtitle"></div>
+    </div>
+    <div id="top-actions"></div>
+    <button id="btn-settings" class="icon-btn" title="Réglages">&#9881;</button>
+  </header>
+
+  <main id="main">
+    <!-- Accueil : bibliothèque -->
+    <section id="view-home" class="view">
+      <div id="root-bar" class="card">
+        <div class="root-info">
+          <div class="label">Bibliothèque</div>
+          <div id="root-path" class="path">Aucun dossier choisi</div>
+        </div>
+        <div class="row-actions">
+          <button id="btn-pick-root" class="btn primary">Choisir un dossier</button>
+          <button id="btn-rescan" class="btn" hidden>&#8635; Actualiser</button>
+        </div>
+      </div>
+      <div id="filters" class="chips" hidden>
+        <button class="chip active" data-f="all">Tous</button>
+        <button class="chip" data-f="todo">À traiter</button>
+        <button class="chip" data-f="validated">Validés</button>
+        <button class="chip" data-f="exported">Exportés</button>
+      </div>
+      <div id="album-grid"></div>
+      <div id="home-empty" class="empty">
+        <div class="big">&#127911;</div>
+        <p>Choisissez le dossier qui contient vos albums d'histoires (un sous-dossier par album).</p>
+        <p class="muted">AlbumTrim repère les intros, titres et outros communs à chaque album. Vous vérifiez, ajustez, validez, puis exportez des fichiers propres. Les originaux ne sont jamais modifiés.</p>
+      </div>
+    </section>
+
+    <!-- Album -->
+    <section id="view-album" class="view" hidden>
+      <div id="album-bar">
+        <div class="opts">
+          <label class="toggle"><input type="checkbox" id="opt-intro" /><span class="long">Retirer l'intro</span><span class="short">Intro</span></label>
+          <label class="toggle"><input type="checkbox" id="opt-title" /><span class="long">Extraire le titre</span><span class="short">Titre</span></label>
+          <label class="toggle"><input type="checkbox" id="opt-outro" /><span class="long">Retirer l'outro</span><span class="short">Outro</span></label>
+        </div>
+        <div class="row-actions">
+          <button id="btn-reanalyze" class="btn small desktop-only" title="Relancer la détection automatique">&#8635; Ré-analyser</button>
+          <button id="btn-more" class="btn small">&#8942;</button>
+          <button id="btn-export" class="btn primary small">Exporter</button>
+        </div>
+      </div>
+      <div id="album-body">
+        <aside id="track-pane">
+          <div id="track-list"></div>
+          <div class="pane-footer">
+            <button id="btn-validate-all" class="btn small">&#10003; Tout valider</button>
+            <span id="album-stats" class="muted"></span>
+          </div>
+        </aside>
+        <section id="editor-pane">
+          <div id="editor-empty" class="empty"><p>Sélectionnez une piste.</p></div>
+          <div id="editor" hidden>
+            <div class="editor-head">
+              <input id="track-name" type="text" spellcheck="false" title="Nom du fichier exporté" />
+              <div id="track-meta" class="muted"></div>
+            </div>
+
+            <div class="wave-block">
+              <div class="wave-title">
+                <span>Début</span>
+                <span class="legend"><i class="lg intro"></i>intro <i class="lg title"></i>titre <i class="lg gap"></i>pause <i class="lg story"></i>histoire</span>
+                <span class="zoom"><button class="icon-btn sm" data-zoom="head:-1">&minus;</button><button class="icon-btn sm" data-zoom="head:0">&#8596;</button><button class="icon-btn sm" data-zoom="head:1">+</button></span>
+              </div>
+              <canvas id="wave-head" class="wave"></canvas>
+            </div>
+
+            <div class="marker-bar">
+              <div class="chips" id="marker-chips">
+                <button class="chip m-intro" data-m="introEnd"><span class="long">Fin intro</span><span class="short">Intro</span></button>
+                <button class="chip m-title" data-m="titleEnd"><span class="long">Fin titre</span><span class="short">Fin titre</span></button>
+                <button class="chip m-story" data-m="storyStart"><span class="long">Début histoire</span><span class="short">Histoire</span></button>
+                <button class="chip m-outro" data-m="outroStart"><span class="long">Début outro</span><span class="short">Outro</span></button>
+              </div>
+              <div class="nudge">
+                <button class="btn small" data-nudge="-0.5">&#171; 0,5</button>
+                <button class="btn small" data-nudge="-0.05">&#8249; 0,05</button>
+                <span id="marker-time" class="mono">--</span>
+                <button class="btn small" data-nudge="0.05">0,05 &#8250;</button>
+                <button class="btn small" data-nudge="0.5">0,5 &#187;</button>
+              </div>
+            </div>
+
+            <div class="listen">
+              <button class="btn listen-btn" data-play="introJoin">&#9654; Raccord intro</button>
+              <button class="btn listen-btn" data-play="title">&#9654; Titre</button>
+              <button class="btn listen-btn" data-play="storyStart">&#9654; Début histoire</button>
+              <button class="btn listen-btn" data-play="storyEnd">&#9654; Fin histoire</button>
+              <button class="btn listen-btn" data-play="outroJoin">&#9654; Raccord outro</button>
+              <button class="btn listen-btn stop" data-play="stop">&#9632;</button>
+            </div>
+
+            <div class="wave-block">
+              <div class="wave-title">
+                <span>Fin</span>
+                <span class="legend"><i class="lg story"></i>histoire <i class="lg intro"></i>outro</span>
+                <span class="zoom"><button class="icon-btn sm" data-zoom="tail:-1">&minus;</button><button class="icon-btn sm" data-zoom="tail:0">&#8596;</button><button class="icon-btn sm" data-zoom="tail:1">+</button></span>
+              </div>
+              <canvas id="wave-tail" class="wave"></canvas>
+            </div>
+
+            <div class="editor-foot">
+              <button id="btn-prev" class="btn">&#8592; Préc.</button>
+              <button id="btn-reset" class="btn" title="Revenir à la détection automatique">Auto</button>
+              <button id="btn-skip" class="btn">Exclure</button>
+              <button id="btn-validate" class="btn primary">&#10003; Valider &amp; suivante</button>
+            </div>
+            <div class="hint muted desktop-only">Raccourcis : Espace = écouter la sélection · ←/→ = déplacer le marqueur (Maj = 0,5 s) · 1-4 = choisir le marqueur · Entrée = valider · N/P = piste suiv./préc.</div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Réglages -->
+    <section id="view-settings" class="view" hidden>
+      <div class="card">
+        <h3>Export</h3>
+        <div class="field">
+          <label>Dossier d'export</label>
+          <div class="inline">
+            <input id="set-export-dir" type="text" spellcheck="false" />
+            <button id="btn-pick-export" class="btn small">Parcourir</button>
+          </div>
+          <div class="muted small">Les albums sont recréés dans ce dossier (même arborescence). Les titres vont dans un sous-dossier « titres ».</div>
+        </div>
+        <label class="toggle"><input type="checkbox" id="set-lossless" /><span>MP3 : découpe sans perte (aucun ré-encodage, très rapide)</span></label>
+        <label class="toggle"><input type="checkbox" id="set-titles" /><span>Exporter les titres séparément</span></label>
+        <label class="toggle"><input type="checkbox" id="set-tags" /><span>Écrire les tags (titre, album, n° de piste)</span></label>
+        <label class="toggle"><input type="checkbox" id="set-normalize" /><span>Normaliser le volume (crête à -1 dB, implique un ré-encodage)</span></label>
+        <label class="toggle"><input type="checkbox" id="set-mono" /><span>Mono 44,1 kHz (format compact, implique un ré-encodage)</span></label>
+        <div class="field inline">
+          <label>Débit en cas de ré-encodage</label>
+          <select id="set-bitrate"><option value="96">96 kbps</option><option value="128">128 kbps</option><option value="160">160 kbps</option><option value="192">192 kbps</option></select>
+        </div>
+        <div class="field inline">
+          <label>Fondu entrée/sortie (ré-encodage)</label>
+          <select id="set-fade"><option value="0">Aucun</option><option value="15">15 ms (anti-clic)</option><option value="200">0,2 s</option><option value="500">0,5 s</option></select>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Détection</h3>
+        <div class="field inline"><label>L'intro commence dans les … premières secondes</label><input id="set-start" type="number" min="2" max="60" step="1" /></div>
+        <div class="field inline"><label>Durée max d'un titre (s)</label><input id="set-maxtitle" type="number" min="2" max="30" step="1" /></div>
+        <div class="field inline"><label>Pause minimale après le titre (s)</label><input id="set-pause" type="number" min="0.1" max="2" step="0.05" /></div>
+        <div class="field inline"><label>Durée minimale d'une intro/outro (s)</label><input id="set-minlen" type="number" min="0.5" max="20" step="0.5" /></div>
+      </div>
+      <div class="card">
+        <h3>Modèles mémorisés</h3>
+        <p class="muted small">Une intro ou une outro mémorisée est recherchée dans les albums où la comparaison entre pistes ne suffit pas (album d'une seule piste, par exemple). Pour en ajouter : ouvrez un album, ⋮ → « Mémoriser l'intro ».</p>
+        <div id="template-list"></div>
+      </div>
+      <div class="card">
+        <h3>À propos</h3>
+        <p class="muted small" id="about"></p>
+      </div>
+      <div class="settings-foot"><button id="btn-save-settings" class="btn primary">Enregistrer</button></div>
+    </section>
+  </main>
+
+  <!-- Navigateur de dossiers -->
+  <div id="modal" class="modal" hidden>
+    <div class="modal-box">
+      <div class="modal-head">
+        <button id="fb-up" class="icon-btn" title="Dossier parent">&#8593;</button>
+        <div id="fb-path" class="path"></div>
+        <button id="fb-close" class="icon-btn" title="Fermer">&#10005;</button>
+      </div>
+      <div id="fb-roots" class="chips"></div>
+      <div id="fb-list"></div>
+      <div class="modal-foot">
+        <span id="fb-info" class="muted"></span>
+        <button id="fb-choose" class="btn primary">Choisir ce dossier</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Menu contextuel album -->
+  <div id="menu" class="menu" hidden>
+    <button data-act="reanalyze" class="mobile-only">Ré-analyser l'album</button>
+    <button data-act="tpl-intro">Mémoriser l'intro (piste courante)</button>
+    <button data-act="tpl-outro">Mémoriser l'outro (piste courante)</button>
+    <button data-act="shift-all">Décaler un marqueur sur toutes les pistes…</button>
+    <button data-act="copy-cut">Appliquer la durée d'intro de cette piste à toutes</button>
+    <button data-act="open-export">Ouvrir le dossier exporté</button>
+    <button data-act="forget">Oublier les réglages de cet album</button>
+  </div>
+
+  <!-- Dialogue générique -->
+  <div id="dlg" class="modal" hidden>
+    <div class="dlg-box">
+      <div id="dlg-msg"></div>
+      <select id="dlg-select" hidden></select>
+      <input id="dlg-input" type="text" hidden />
+      <div class="dlg-actions">
+        <button id="dlg-cancel" class="btn">Annuler</button>
+        <button id="dlg-ok" class="btn primary">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="busy" class="busy" hidden>
+    <div class="busy-box">
+      <div id="busy-label">Analyse…</div>
+      <div class="bar"><div id="busy-bar"></div></div>
+      <div id="busy-sub" class="muted small"></div>
+      <button id="busy-cancel" class="btn small">Annuler</button>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -73,11 +73,13 @@ pub struct DetectParams {
     pub min_pause: f64,
     /// Nombre max de pistes voisines comparées.
     pub neighbors: usize,
+    /// Passage différent toléré au milieu d'une intro/outro (s).
+    pub bridge: f64,
 }
 
 impl Default for DetectParams {
     fn default() -> Self {
-        DetectParams { start_window: 15.0, max_lag: 8.0, min_len: 1.5, max_title: 12.0, min_pause: 0.30, neighbors: 10 }
+        DetectParams { start_window: 15.0, max_lag: 8.0, min_len: 1.5, max_title: 12.0, min_pause: 0.30, neighbors: 10, bridge: 0.3 }
     }
 }
 
@@ -109,6 +111,8 @@ struct RunSearch {
     b_start_min: usize,
     max_lag: isize,
     min_solid: usize,
+    /// Trou maximal comblé entre deux morceaux d'une même zone commune (trames).
+    bridge: usize,
 }
 
 fn silent(e: &[f32]) -> Vec<bool> {
@@ -244,32 +248,51 @@ fn run_on_diagonal(a: &Fp, a_sil: &[bool], b: &Fp, b_sil: &[bool], lag: isize, p
             k += 1;
         }
     }
+    // Affinage des bords : le lissage déborde d'environ WIN/2.
+    let good = |k: usize| !neutral[k] && cost[k] * 3 <= den[k];
+    let refined: Vec<(usize, usize, usize)> = segs
+        .iter()
+        .filter_map(|&(s, e)| {
+            let mut s2 = s;
+            while s2 < e && !good(s2) {
+                s2 += 1;
+            }
+            let mut e2 = e;
+            while e2 > s2 && !good(e2 - 1) {
+                e2 -= 1;
+            }
+            if e2 <= s2 {
+                return None;
+            }
+            let solid = (s2..e2).filter(|&k| good(k)).count();
+            Some((s2, e2, solid))
+        })
+        .collect();
     let mut best: Option<Run> = None;
-    for (s, e) in segs {
-        // Affinage des bords : le lissage déborde d'environ WIN/2.
-        let good = |k: usize| !neutral[k] && cost[k] * 3 <= den[k];
-        let mut s2 = s;
-        while s2 < e && !good(s2) {
-            s2 += 1;
-        }
-        let mut e2 = e;
-        while e2 > s2 && !good(e2 - 1) {
-            e2 -= 1;
-        }
-        if e2 <= s2 {
-            continue;
-        }
+    for (idx, &(s2, e2, solid0)) in refined.iter().enumerate() {
         let a_s = i0 + s2;
         let b_s = (a_s as isize + lag) as usize;
         if a_s > p.a_start_max || b_s > p.b_start_max || a_s < p.a_start_min || b_s < p.b_start_min {
             continue;
         }
-        let solid = (s2..e2).filter(|&k| good(k)).count();
+        // Chaînage : un passage différent au milieu de l'intro (bruitage, passage calme,
+        // mixage) ne doit pas couper la zone commune si elle reprend sur le même décalage.
+        let (mut end, mut solid) = (e2, solid0);
+        for &(ns, ne, nsolid) in &refined[idx + 1..] {
+            if ns - end > p.bridge || nsolid < frames(1.0) {
+                if ns - end > p.bridge {
+                    break;
+                }
+                continue;
+            }
+            end = ne;
+            solid += nsolid;
+        }
         if solid < p.min_solid {
             continue;
         }
-        let ber = (s2..e2).map(|k| cost[k]).sum::<u32>() as f32 / (s2..e2).map(|k| den[k]).sum::<u32>().max(1) as f32;
-        let r = Run { a_start: a_s, a_end: i0 + e2, b_start: b_s, b_end: (((i0 + e2) as isize) + lag) as usize, ber };
+        let ber = (s2..end).map(|k| cost[k]).sum::<u32>() as f32 / (s2..end).map(|k| den[k]).sum::<u32>().max(1) as f32;
+        let r = Run { a_start: a_s, a_end: i0 + end, b_start: b_s, b_end: (((i0 + end) as isize) + lag) as usize, ber };
         if best.map(|b0| r.len() > b0.len()).unwrap_or(true) {
             best = Some(r);
         }
@@ -363,6 +386,7 @@ pub fn detect_album(tracks: &[TrackData], p: &DetectParams) -> Vec<Detection> {
         b_start_min: 0,
         max_lag: frames(p.max_lag) as isize,
         min_solid: frames(1.0),
+        bridge: frames(p.bridge),
     };
     let min_len = frames(p.min_len);
 
@@ -421,16 +445,20 @@ pub fn detect_album(tracks: &[TrackData], p: &DetectParams) -> Vec<Detection> {
     }
 
     // --- Jingle de transition commun après le titre ---
-    let trans: Vec<(usize, usize, Option<Run>)> = pairs
+    // Le jingle de transition peut exister en plusieurs variantes dans un même album :
+    // on compare chaque piste à davantage de pistes que pour l'intro.
+    let trans_pairs = neighbor_pairs(n, 24);
+    let trans: Vec<(usize, usize, Option<Run>)> = trans_pairs
         .par_iter()
-        .filter(|&&(i, j)| det[i].title_found && det[j].title_found)
+        .filter(|&&(i, j)| det[i].intro_found && det[j].intro_found)
         .map(|&(i, j)| {
             let ha = tracks[i].head;
             let hb = tracks[j].head;
             // Fenêtre autour de la fin de titre trouvée par les pauses.
+            // Le jingle commence après le titre : entre fin d'intro + 0,4 s et fin d'intro + durée max d'un titre.
             let win = |h: &Fp, d: &Detection| -> (usize, usize) {
-                let lo = h.index((d.cuts.title_end - 1.0).max(d.cuts.intro_end + 0.3));
-                let hi = h.index(d.cuts.story_start + 1.5);
+                let lo = h.index(d.cuts.intro_end + 0.4);
+                let hi = h.index(d.cuts.intro_end + p.max_title + 1.0);
                 (lo, hi.max(lo + 1))
             };
             let (sa, sa_max) = win(ha, &det[i]);
@@ -440,8 +468,9 @@ pub fn detect_album(tracks: &[TrackData], p: &DetectParams) -> Vec<Detection> {
                 b_start_min: sb,
                 a_start_max: sa_max,
                 b_start_max: sb_max,
-                max_lag: frames(4.0) as isize,
-                min_solid: frames(0.4),
+                max_lag: frames(p.max_title) as isize,
+                min_solid: frames(0.6),
+                bridge: frames(0.2),
             };
             // On se limite à une fenêtre après l'intro pour ne pas capter l'histoire.
             let lim_a = (sa_max + frames(8.0)).min(ha.len());
@@ -454,21 +483,30 @@ pub fn detect_album(tracks: &[TrackData], p: &DetectParams) -> Vec<Detection> {
             (i, j, r)
         })
         .collect();
-    let mut trans_runs: Vec<Vec<(f64, f64)>> = vec![Vec::new(); n];
+    let mut trans_runs: Vec<Vec<(f64, f64, f32)>> = vec![Vec::new(); n];
     for (i, j, r) in trans {
         if let Some(r) = r {
             let (ha, hb) = (tracks[i].head, tracks[j].head);
-            trans_runs[i].push((ha.time(r.a_start), ha.time(r.a_end)));
-            trans_runs[j].push((hb.time(r.b_start), hb.time(r.b_end)));
+            trans_runs[i].push((ha.time(r.a_start), ha.time(r.a_end), r.ber));
+            trans_runs[j].push((hb.time(r.b_start), hb.time(r.b_end), r.ber));
         }
     }
     for k in 0..n {
         let head = tracks[k].head;
         let d0 = det[k].clone();
         // Seuls les segments qui suivent directement le titre comptent.
-        let near = |st: f64| !d0.title_found || (st - d0.cuts.story_start).abs() < 1.5 || (st - d0.cuts.title_end).abs() < 1.5;
-        let runs: Vec<(f64, f64)> = trans_runs[k].iter().copied().filter(|r| near(r.0)).collect();
-        if runs.is_empty() || runs.len() * 2 < compared[k].max(1) {
+        let near = |st: f64| st > d0.cuts.intro_end + 0.3 && st < d0.cuts.intro_end + p.max_title + 1.0;
+        let all: Vec<(f64, f64, f32)> = trans_runs[k].iter().copied().filter(|r| near(r.0)).collect();
+        // Plus grand groupe de segments qui commencent au même endroit (± 0,5 s).
+        let runs: Vec<(f64, f64, f32)> = all
+            .iter()
+            .map(|r| all.iter().copied().filter(|x| (x.0 - r.0).abs() < 0.5).collect::<Vec<_>>())
+            .max_by_key(|g| g.len())
+            .unwrap_or_default();
+        // Deux confirmations, ou une seule si la correspondance est très nette
+        // (variante de jingle partagée par deux pistes seulement).
+        let clear_single = runs.len() == 1 && runs[0].2 < 0.12 && runs[0].1 - runs[0].0 >= 1.5;
+        if runs.is_empty() || (runs.len() < 2 && n > 2 && !clear_single) {
             continue;
         }
         let mut starts: Vec<f64> = runs.iter().map(|r| r.0).collect();
@@ -664,6 +702,7 @@ pub fn find_template(head: &Fp, tpl: &Fp, start_window: f64) -> Option<f64> {
         b_start_min: 0,
         max_lag: frames(start_window) as isize,
         min_solid: frames(1.0),
+        bridge: frames(2.0),
     };
     let r = best_common_run(head, &a_sil, tpl, &b_sil, &p)?;
     if (r.b_end as f64) >= 0.8 * tpl.len() as f64 {
@@ -702,4 +741,80 @@ pub fn apply_templates(tracks: &[TrackData], det: &mut [Detection], intros: &[Fp
         }
         d.cuts.sanitize(t.duration);
     }
+}
+
+/// Diagnostic : meilleur décalage entre deux empreintes et profil du taux d'erreur
+/// (par tranches de 0,5 s) sur ce décalage.
+pub fn debug_pair(a: &Fp, b: &Fp, max_lag_s: f64, probe_s: f64) -> (isize, Vec<(f64, f32, f32, f32)>) {
+    let ml = frames(max_lag_s) as isize;
+    let probe = frames(probe_s).min(a.len());
+    let mut best = (0isize, f32::MAX);
+    for lag in -ml..=ml {
+        let (mut num, mut den) = (0u32, 0u32);
+        for i in 0..probe {
+            let j = i as isize + lag;
+            if j < 0 || j as usize >= b.len() {
+                continue;
+            }
+            let m = a.mask[i] & b.mask[j as usize];
+            num += ((a.bits[i] ^ b.bits[j as usize]) & m).count_ones();
+            den += m.count_ones();
+        }
+        if den > 2000 {
+            let ber = num as f32 / den as f32;
+            if ber < best.1 {
+                best = (lag, ber);
+            }
+        }
+    }
+    let lag = best.0;
+    let step = frames(0.5);
+    let mut prof = Vec::new();
+    let mut i = 0;
+    while i + step <= a.len() {
+        let (mut num, mut den) = (0u32, 0u32);
+        for k in i..i + step {
+            let j = k as isize + lag;
+            if j < 0 || j as usize >= b.len() {
+                continue;
+            }
+            let m = a.mask[k] & b.mask[j as usize];
+            num += ((a.bits[k] ^ b.bits[j as usize]) & m).count_ones();
+            den += m.count_ones();
+        }
+        let ea = a.energy[i..i + step].iter().sum::<f32>() / step as f32;
+        let jb = ((i as isize + lag).max(0) as usize).min(b.len().saturating_sub(step));
+        let eb = b.energy[jb..jb + step].iter().sum::<f32>() / step as f32;
+        prof.push((a.time(i), num as f32 / den.max(1) as f32, ea, eb));
+        i += step;
+    }
+    (lag, prof)
+}
+
+/// Diagnostic : pour chaque bloc de 0,5 s de `a` dans [t0, t1], meilleur décalage dans `b`
+/// (n'importe où dans b) et taux d'erreur correspondant.
+pub fn debug_blocks(a: &Fp, b: &Fp, t0: f64, t1: f64) -> Vec<(f64, f64, f32)> {
+    let step = frames(0.5);
+    let mut out = Vec::new();
+    let mut i = a.index(t0);
+    while i + step <= a.index(t1).min(a.len()) {
+        let mut best = (0usize, f32::MAX);
+        for j in 0..b.len().saturating_sub(step) {
+            let (mut num, mut den) = (0u32, 0u32);
+            for k in 0..step {
+                let m = a.mask[i + k] & b.mask[j + k];
+                num += ((a.bits[i + k] ^ b.bits[j + k]) & m).count_ones();
+                den += m.count_ones();
+            }
+            if den > 300 {
+                let ber = num as f32 / den as f32;
+                if ber < best.1 {
+                    best = (j, ber);
+                }
+            }
+        }
+        out.push((a.time(i), b.time(best.0), best.1));
+        i += step;
+    }
+    out
 }

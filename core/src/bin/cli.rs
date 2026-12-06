@@ -16,6 +16,28 @@ fn list(dir: &PathBuf) -> Vec<PathBuf> {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("");
+    if cmd == "pair" {
+        let a = analysis::analyze_track(std::path::Path::new(&args[2]))?;
+        let b = analysis::analyze_track(std::path::Path::new(&args[3]))?;
+        let upto: f64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(40.0);
+        let (lag, prof) = detect::debug_pair(&a.head, &b.head, 8.0, 8.0);
+        println!("décalage = {} trames ({:.2} s)", lag, lag as f64 * 0.0116);
+        for (t, ber, ea, eb) in prof.into_iter().filter(|p| p.0 < upto) {
+            let bar = "#".repeat(((0.5 - ber.min(0.5)) * 80.0) as usize);
+            println!("{t:6.1}s  ber={ber:.2}  eA={ea:6.1} eB={eb:6.1}  {bar}");
+        }
+        return Ok(());
+    }
+    if cmd == "blocks" {
+        let a = analysis::analyze_track(std::path::Path::new(&args[2]))?;
+        let b = analysis::analyze_track(std::path::Path::new(&args[3]))?;
+        let t0: f64 = args[4].parse()?;
+        let t1: f64 = args[5].parse()?;
+        for (ta, tb, ber) in detect::debug_blocks(&a.head, &b.head, t0, t1) {
+            println!("A {ta:6.1}s -> B {tb:6.1}s  ber={ber:.2} {}", if ber < 0.25 { "<== commun" } else { "" });
+        }
+        return Ok(());
+    }
     let dir = PathBuf::from(args.get(2).expect("dossier"));
     let files = list(&dir);
     let t = Instant::now();

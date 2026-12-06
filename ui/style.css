@@ -109,7 +109,7 @@ button, input, select { font: inherit; color: inherit; }
 .track .st { grid-row: span 2; font-size: 18px; }
 .track .tags { display: flex; gap: 4px; flex-wrap: wrap; font-size: 11.5px; }
 .tag { padding: 1px 7px; border-radius: 6px; background: var(--bg); color: var(--muted); font-variant-numeric: tabular-nums; }
-.tag.i { color: var(--c-intro); } .tag.t { color: var(--c-title); } .tag.o { color: var(--c-intro); } .tag.w { color: var(--warn); }
+.tag.i { color: var(--c-intro); } .tag.t { color: var(--c-title); } .tag.o { color: var(--c-intro); } .tag.w { color: var(--warn); } .tag.s { color: var(--c-story); }
 .st.ok { color: var(--ok); } .st.warn { color: var(--warn); } .st.bad { color: var(--bad); }
 
 #editor-pane { flex: 1; min-width: 0; overflow: auto; padding: 12px 14px calc(14px + var(--safe-bottom)); }

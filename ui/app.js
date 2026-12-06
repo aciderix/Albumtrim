@@ -246,6 +246,13 @@ for (const [id, key] of [['#opt-intro', 'removeIntro'], ['#opt-title', 'extractT
   };
 }
 
+// Vrai si la majorité des pistes de l'album ont un jingle de transition après le titre :
+// une piste sans jingle détecté mérite alors une vérification.
+function albumHasJingle() {
+  const tr = S.album.tracks.filter((t) => t.auto.introFound);
+  return tr.length >= 2 && tr.filter((t) => t.auto.transitionFound).length * 2 > tr.length;
+}
+
 function trackWarn(t) {
   const o = S.album.options;
   const w = [];
@@ -253,6 +260,7 @@ function trackWarn(t) {
   if (o.removeIntro && !t.auto.introFound) w.push('intro ?');
   else if (o.removeIntro && t.auto.introConf < 0.5) w.push('intro incertaine');
   if (o.removeIntro && o.extractTitle && !t.auto.titleFound) w.push('titre ?');
+  else if (o.removeIntro && o.extractTitle && t.auto.introFound && !t.auto.transitionFound && albumHasJingle()) w.push('jingle ?');
   if (o.removeOutro && !t.auto.outroFound) w.push('outro ?');
   return w;
 }
@@ -265,6 +273,7 @@ function renderTracks() {
     const tags = [];
     if (o.removeIntro) tags.push(`<span class="tag i">intro ${fmtShort(c.introEnd)}</span>`);
     if (o.removeIntro && o.extractTitle) tags.push(`<span class="tag t">titre ${fmtShort(c.titleEnd - c.introEnd)}</span>`);
+    if (o.removeIntro) tags.push(`<span class="tag s">histoire à ${fmtShort(o.extractTitle ? c.storyStart : c.introEnd)}</span>`);
     if (o.removeOutro) tags.push(`<span class="tag o">outro ${fmtShort(t.duration - c.outroStart)}</span>`);
     const w = trackWarn(t);
     w.forEach((x) => tags.push(`<span class="tag w">${x}</span>`));

@@ -41,6 +41,16 @@ pub struct AlbumOptions {
     pub remove_outro: bool,
 }
 
+/// Durées imposées à toutes les pistes d'un album (None : valeur propre à chaque piste).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Parts {
+    pub intro: Option<f64>,
+    pub title: Option<f64>,
+    pub gap: Option<f64>,
+    pub outro: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumState {
@@ -53,6 +63,11 @@ pub struct AlbumState {
     pub exported_to: Option<String>,
     #[serde(default)]
     pub analysis_ms: u64,
+    #[serde(default)]
+    pub parts: Parts,
+    /// Nom du dossier exporté (par défaut : nom de l'album).
+    #[serde(default)]
+    pub out_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,6 +79,7 @@ pub struct AlbumSummary {
     pub n_tracks: usize,
     pub status: String,
     pub n_validated: usize,
+    pub out_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,11 +89,13 @@ pub struct Settings {
     pub export: ExportOptions,
     pub last_root: Option<String>,
     pub detect: DetectParams,
+    /// Albums retenus par l'utilisateur (chemins).
+    pub selected: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { export_dir: None, export: ExportOptions::default(), last_root: None, detect: DetectParams::default() }
+        Settings { export_dir: None, export: ExportOptions::default(), last_root: None, detect: DetectParams::default(), selected: Vec::new() }
     }
 }
 
@@ -352,8 +370,11 @@ fn scan_library(state: State<'_, Arc<AppState>>, root: String) -> Res<Vec<AlbumS
             let stored = state.load_album(&ps);
             let (status, nv) = album_status(&stored);
             let rel = p.strip_prefix(&rootp).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ps.clone());
+            let out_name = Some(folder_name(&ps, &name, stored.as_ref().and_then(|a| a.out_name.as_deref()), &rootp));
             AlbumSummary {
-                name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ps.clone()),
+                out_name,
+                name,
                 rel: if rel.is_empty() { ".".into() } else { rel },
                 n_tracks: audio_files(&p).len(),
                 path: ps,
@@ -442,6 +463,8 @@ fn run_analysis(app: &AppHandle, st: &AppState, album: &str) -> Res<AlbumState> 
         validated: false,
         exported_to: None,
         analysis_ms: t0.elapsed().as_millis() as u64,
+        parts: Parts::default(),
+        out_name: None,
     })
 }
 
@@ -581,6 +604,44 @@ fn effective(t: &TrackState, o: &AlbumOptions) -> (Cuts, bool) {
     (c, with_title)
 }
 
+/// Nom du dossier d'export : nom choisi, sinon chemin relatif à la bibliothèque
+/// à plat (« Série - Tome 1 »), sinon nom de l'album.
+fn out_folder_name(a: &AlbumState, root: &Path) -> String {
+    folder_name(&a.path, &a.name, a.out_name.as_deref(), root)
+}
+
+fn folder_name(path: &str, name: &str, out_name: Option<&str>, root: &Path) -> String {
+    if let Some(n) = out_name.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        return export::sanitize_name(n);
+    }
+    let rel = Path::new(path)
+        .strip_prefix(root)
+        .ok()
+        .map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join(" - "))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| name.to_string());
+    export::sanitize_name(&rel)
+}
+
+/// Supprime les fichiers « NN - ….mp3 » laissés par un export précédent.
+fn clean_previous_export(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        let digits = name.chars().take_while(|c| c.is_ascii_digit()).count();
+        if p.is_file() && (2..=3).contains(&digits) && name[digits..].starts_with(" - ") && name.to_lowercase().ends_with(".mp3") {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[tauri::command]
+fn set_selected(state: State<'_, Arc<AppState>>, paths: Vec<String>) -> Res<()> {
+    state.settings.lock().unwrap().selected = paths;
+    state.save_settings()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportSummary {
@@ -601,12 +662,16 @@ async fn export_album(app: AppHandle, state: State<'_, Arc<AppState>>, album: Al
             (s.export.clone(), s.last_root.clone())
         };
         let base = export_base(&st);
-        let rel = root
-            .as_ref()
-            .and_then(|r| Path::new(&album.path).strip_prefix(r).ok().map(|p| p.to_path_buf()))
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| PathBuf::from(export::sanitize_name(&album.name)));
-        let out_dir = base.join(rel);
+        let rootp = root.map(PathBuf::from).unwrap_or_default();
+        let out_dir = base.join(out_folder_name(&album, &rootp));
+        let src = Path::new(&album.path);
+        if out_dir.starts_with(src) || src.starts_with(&out_dir) {
+            return Err("Le dossier d'export ne peut pas contenir l'album source (ni l'inverse) : changez-le dans les réglages.".into());
+        }
+        // Dossier propre : on retire les fichiers d'un export précédent (« NN - ….mp3 »),
+        // sans toucher à rien d'autre.
+        clean_previous_export(&out_dir);
+        clean_previous_export(&out_dir.join("titres"));
         let items: Vec<(usize, ExportItem)> = album
             .tracks
             .iter()
@@ -767,6 +832,7 @@ pub fn run() {
             save_album,
             forget_album,
             export_album,
+            set_selected,
             get_settings,
             set_settings,
             list_templates,

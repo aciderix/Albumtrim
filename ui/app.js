@@ -10,28 +10,32 @@ const S = {
   info: null,
   settings: null,
   root: null,
-  albums: [],
-  filter: 'all',
-  album: null,
-  idx: -1,
+  albums: [],          // albums trouvés dans la bibliothèque (résumés)
+  selected: new Set(), // albums retenus (chemins)
+  album: null,         // album ouvert
+  idx: -1,             // piste affichée
   marker: 'introEnd',
   views: {},
   saveTimer: null,
+  view: 'library',
 };
 
 const MARKERS = ['introEnd', 'titleEnd', 'storyStart', 'outroStart'];
 const MCOLORS = { introEnd: '#ff6b6b', titleEnd: '#ffc444', storyStart: '#6fb8ff', outroStart: '#ff9a6b' };
 const MLABEL = { introEnd: 'I', titleEnd: 'T', storyStart: 'H', outroStart: 'O' };
+const isWide = () => window.innerWidth >= 1000;
 
 // ------------------------------------------------------------------ utilitaires
 function fmt(t, dec = 2) {
   if (t == null || !isFinite(t)) return '--';
   const m = Math.floor(t / 60);
   const s = t - m * 60;
-  return m > 0 ? `${m}:${s.toFixed(dec).padStart(dec + 3, '0')}` : `${s.toFixed(dec)} s`;
+  return m > 0 ? `${m}:${s.toFixed(dec).padStart(dec ? dec + 3 : 2, '0')}` : `${s.toFixed(dec)} s`;
 }
 function fmtShort(t) { return t >= 60 ? fmt(t, 0) : `${t.toFixed(1)}s`; }
+const num1 = (v) => v.toFixed(1).replace('.', ',');
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 let toastTimer = null;
 function toast(msg, isErr = false, ms = 3200) {
   const t = $('#toast');
@@ -51,13 +55,15 @@ function busy(on, label = '', cancellable = true) {
   }
 }
 // Dialogue intégré (remplace confirm/prompt, peu fiables dans les webviews).
-function ask(message, { ok = 'OK', cancel = 'Annuler', input = null, options = null } = {}) {
+function ask(message, { ok = 'OK', cancel = 'Annuler', input = null, options = null, inputMode = 'text' } = {}) {
   return new Promise((resolve) => {
     $('#dlg-msg').textContent = message;
     $('#dlg-ok').textContent = ok;
     $('#dlg-cancel').textContent = cancel;
+    $('#dlg-cancel').hidden = cancel === null;
     const inp = $('#dlg-input'), sel = $('#dlg-select');
     inp.hidden = input === null;
+    inp.inputMode = inputMode;
     sel.hidden = !options;
     if (input !== null) inp.value = input;
     if (options) sel.innerHTML = options.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
@@ -82,25 +88,29 @@ async function call(cmd, args) {
 
 // ------------------------------------------------------------------ navigation
 function show(view) {
-  for (const v of ['home', 'album', 'settings']) $(`#view-${v}`).hidden = v !== view;
-  $('#btn-back').hidden = view === 'home';
-  $('#btn-settings').hidden = view === 'settings';
+  for (const v of ['library', 'album', 'settings']) $(`#view-${v}`).hidden = v !== view;
+  if (view !== 'settings') S.lastMainView = view;
   S.view = view;
-  if (view === 'home') {
-    $('#subtitle').textContent = S.root ? `${S.albums.length} album(s)` : '';
-  }
+  $('#btn-more').hidden = view !== 'album';
+  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.nav === view));
+  if (view === 'library') updateLibSubtitle();
+  if (view === 'album' && S.album) $('#subtitle').textContent = S.album.name;
+  if (view === 'settings') $('#subtitle').textContent = 'Réglages';
+  renderNav();
   if (view === 'album') requestAnimationFrame(resizeWaves);
 }
-$('#btn-back').onclick = () => {
-  if (S.view === 'album' && $('#view-album').classList.contains('editing') && window.innerWidth < 900) {
-    $('#view-album').classList.remove('editing');
-    stopAudio();
-    return;
-  }
-  if (S.view === 'album') { flushSave(); stopAudio(); refreshAlbums(); }
-  show(S.view === 'settings' && S.album && S.fromAlbum ? 'album' : 'home');
-};
-$('#btn-settings').onclick = () => { S.fromAlbum = S.view === 'album'; openSettings(); };
+function drawer(open) {
+  document.body.classList.toggle('drawer-open', open);
+  $('#scrim').hidden = !open || isWide();
+}
+$('#btn-burger').onclick = () => drawer(!document.body.classList.contains('drawer-open'));
+$('#scrim').onclick = () => drawer(false);
+$$('.nav-item').forEach((b) => (b.onclick = () => {
+  drawer(false);
+  if (b.dataset.nav === 'library') { leaveAlbum(); show('library'); }
+  else if (b.dataset.nav === 'settings') openSettings();
+}));
+function leaveAlbum() { if (S.album) { flushSave(); stopAudio(); } }
 
 // Bouton retour Android (geste) : on gère l'historique nous-mêmes.
 history.pushState({}, '');
@@ -108,7 +118,11 @@ window.addEventListener('popstate', () => {
   history.pushState({}, '');
   if (!$('#dlg').hidden) { S.dlgClose && S.dlgClose(); return; }
   if (!$('#modal').hidden) { $('#fb-close').click(); return; }
-  if (S.view !== 'home') $('#btn-back').click();
+  if (!$('#menu').hidden) { $('#menu').hidden = true; return; }
+  if (document.body.classList.contains('drawer-open')) { drawer(false); return; }
+  if (S.view === 'settings') { show(S.lastMainView === 'album' && S.album ? 'album' : 'library'); return; }
+  if (S.view === 'album') { stopAudio(); drawer(true); return; }
+  if (S.view === 'library' && S.album) show('album');
 });
 
 // ------------------------------------------------------------------ progression
@@ -118,7 +132,7 @@ T.event.listen('progress', (e) => {
   $('#busy-bar').style.width = `${Math.round((100 * p.done) / Math.max(1, p.total))}%`;
   $('#busy-sub').textContent = `${p.done}/${p.total} · ${p.label}`;
 });
-$('#busy-cancel').onclick = () => invoke('cancel_task');
+$('#busy-cancel').onclick = () => { S.cancelAll = true; invoke('cancel_task'); };
 
 // ------------------------------------------------------------------ navigateur de dossiers
 const FB = { path: null, resolve: null };
@@ -163,17 +177,22 @@ $('#fb-up').onclick = () => FB.parent && fbOpen(FB.parent);
 $('#fb-close').onclick = () => { $('#modal').hidden = true; FB.resolve && FB.resolve(null); FB.resolve = null; };
 $('#fb-choose').onclick = () => { $('#modal').hidden = true; FB.resolve && FB.resolve(FB.path); FB.resolve = null; };
 
-// ------------------------------------------------------------------ accueil
+// ------------------------------------------------------------------ bibliothèque : choix des albums
+const STATUS_LABEL = { new: 'À vérifier', analyzed: 'En cours', validated: 'Validé', exported: 'Exporté' };
 $('#btn-pick-root').onclick = async () => {
   const p = await pickFolder('Dossier de la bibliothèque');
   if (p) { S.root = p; await refreshAlbums(); }
 };
 $('#btn-rescan').onclick = () => refreshAlbums();
-$$('#filters .chip').forEach((c) => (c.onclick = () => {
-  S.filter = c.dataset.f;
-  $$('#filters .chip').forEach((x) => x.classList.toggle('active', x === c));
-  renderAlbums();
-}));
+$('#lib-search').oninput = () => renderLibrary();
+$('#lib-all').onclick = () => { visibleLibAlbums().forEach((a) => S.selected.add(a.path)); selectionChanged(); };
+$('#lib-none').onclick = () => { visibleLibAlbums().forEach((a) => S.selected.delete(a.path)); selectionChanged(); };
+$('#btn-lib-go').onclick = () => {
+  const sel = selectedAlbums();
+  if (!sel.length) return toast('Cochez au moins un album.');
+  const next = sel.find((a) => a.status !== 'exported' && a.status !== 'validated') || sel[0];
+  openAlbum(next.path, false);
+};
 
 async function refreshAlbums() {
   if (!S.root) return;
@@ -184,66 +203,133 @@ async function refreshAlbums() {
     toast(String(e), true, 6000);
     S.albums = [];
   }
-  renderAlbums();
+  renderLibrary();
+  renderNav();
 }
-
-const STATUS_LABEL = { new: 'À analyser', analyzed: 'En cours', validated: 'Validé', exported: 'Exporté' };
-function renderAlbums() {
+function visibleLibAlbums() {
+  const q = $('#lib-search').value.trim().toLowerCase();
+  return q ? S.albums.filter((a) => (a.name + ' ' + a.rel).toLowerCase().includes(q)) : S.albums;
+}
+const selectedAlbums = () => S.albums.filter((a) => S.selected.has(a.path));
+function renderLibrary() {
   const has = !!S.root;
   $('#btn-rescan').hidden = !has;
-  $('#filters').hidden = !S.albums.length;
+  $('#lib-tools').hidden = !S.albums.length;
   $('#btn-pick-root').textContent = has ? 'Changer' : 'Choisir un dossier';
-  const list = S.albums.filter((a) =>
-    S.filter === 'all' ? true : S.filter === 'todo' ? a.status === 'new' || a.status === 'analyzed' : a.status === S.filter);
-  $('#home-empty').hidden = S.albums.length > 0;
-  if (has && !S.albums.length) $('#home-empty').innerHTML = '<div class="big">&#128269;</div><p>Aucun fichier audio trouvé dans ce dossier.</p>';
-  $('#album-grid').innerHTML = list.map((a) => `
-    <div class="album-card" data-p="${esc(a.path)}">
-      <div class="name">${esc(a.name)}</div>
-      ${a.rel !== a.name && a.rel !== '.' ? `<div class="rel">${esc(a.rel)}</div>` : ''}
-      <div class="meta"><span>${a.nTracks} piste(s)</span><span class="badge ${a.status}">${STATUS_LABEL[a.status]}</span></div>
-      <div class="progress"><div style="width:${a.nTracks ? (100 * a.nValidated) / a.nTracks : 0}%"></div></div>
-    </div>`).join('');
-  $$('.album-card').forEach((c) => (c.onclick = () => openAlbum(c.dataset.p, false)));
-  if (S.view === 'home') $('#subtitle').textContent = has ? `${S.albums.length} album(s)` : '';
+  $('#lib-empty').hidden = S.albums.length > 0;
+  if (has && !S.albums.length) $('#lib-empty').innerHTML = '<div class="big">&#128269;</div><p>Aucun fichier audio trouvé dans ce dossier.</p>';
+  $('#lib-list').innerHTML = visibleLibAlbums().map((a) => {
+    const on = S.selected.has(a.path);
+    const sub = [`${a.nTracks} piste(s)`];
+    if (a.rel !== a.name && a.rel !== '.') sub.push(esc(a.rel));
+    return `<label class="lib-row${on ? ' on' : ''}"><input type="checkbox" data-p="${esc(a.path)}"${on ? ' checked' : ''} />
+      <div class="info"><div class="name">${esc(a.name)}</div><div class="sub">${sub.join(' · ')}</div></div>
+      ${a.status !== 'new' ? `<span class="badge ${a.status}">${STATUS_LABEL[a.status]}</span>` : ''}</label>`;
+  }).join('');
+  $$('#lib-list input').forEach((c) => (c.onchange = () => {
+    if (c.checked) S.selected.add(c.dataset.p); else S.selected.delete(c.dataset.p);
+    c.closest('.lib-row').classList.toggle('on', c.checked);
+    selectionChanged(false);
+  }));
+  updateLibBar();
+}
+function updateLibBar() {
+  const n = selectedAlbums().length;
+  $('#lib-bar').hidden = !S.albums.length;
+  $('#lib-count').textContent = n ? `${n} album(s) retenu(s)` : 'Cochez les albums à garder';
+  $('#btn-lib-go').disabled = !n;
+  updateLibSubtitle();
+}
+function updateLibSubtitle() {
+  if (S.view === 'library') $('#subtitle').textContent = S.root ? `Bibliothèque · ${S.albums.length} album(s)` : 'Bibliothèque';
+}
+function selectionChanged(rerender = true) {
+  if (rerender) renderLibrary(); else updateLibBar();
+  renderNav();
+  clearTimeout(S.selTimer);
+  S.selTimer = setTimeout(() => invoke('set_selected', { paths: [...S.selected] }).catch((e) => toast(String(e), true)), 300);
+}
+
+// ------------------------------------------------------------------ menu burger : albums retenus
+function renderNav() {
+  const sel = selectedAlbums();
+  $('#nav-count').textContent = sel.length ? String(sel.length) : '';
+  $('#btn-export-all').disabled = !sel.length;
+  $('#nav-albums').innerHTML = sel.length
+    ? sel.map((a) => {
+      const active = S.view === 'album' && S.album && S.album.path === a.path;
+      const pct = a.nTracks ? (100 * a.nValidated) / a.nTracks : 0;
+      return `<button class="nav-album${active ? ' active' : ''}" data-p="${esc(a.path)}">
+        <div class="n">${esc(a.name)}</div>
+        <div class="m"><span>${a.nValidated}/${a.nTracks} piste(s)</span><span class="badge ${a.status}">${STATUS_LABEL[a.status]}</span></div>
+        <div class="progress"><div style="width:${pct}%"></div></div></button>`;
+    }).join('')
+    : '<div class="nav-empty">Aucun album retenu. Ouvrez la bibliothèque et cochez les albums à garder.</div>';
+  $$('.nav-album').forEach((b) => (b.onclick = () => { drawer(false); openAlbum(b.dataset.p, false); }));
+}
+// Met à jour le résumé de l'album ouvert (menu, bibliothèque) sans rescanner.
+function syncSummary() {
+  const a = S.album;
+  if (!a) return;
+  const s = S.albums.find((x) => x.path === a.path);
+  if (!s) return;
+  s.nValidated = a.tracks.filter((t) => t.validated || t.skip).length;
+  s.status = a.exportedTo ? 'exported' : a.validated ? 'validated' : 'analyzed';
+  clearTimeout(S.navTimer);
+  S.navTimer = setTimeout(renderNav, 200);
 }
 
 // ------------------------------------------------------------------ album
 async function openAlbum(path, force) {
+  leaveAlbum();
   busy(true, force ? 'Nouvelle analyse…' : 'Analyse de l\'album…');
+  let a;
   try {
-    S.album = await invoke('open_album', { path, force });
+    a = await invoke('open_album', { path, force });
   } catch (e) {
     busy(false);
     toast(String(e), true, 6000);
     return;
   }
   busy(false);
+  S.album = a;
+  a.parts = a.parts || { intro: null, title: null, gap: null, outro: null };
   S.views = {};
-  $('#subtitle').textContent = S.album.name;
-  $('#opt-intro').checked = S.album.options.removeIntro;
-  $('#opt-title').checked = S.album.options.extractTitle;
-  $('#opt-outro').checked = S.album.options.removeOutro;
-  syncOptState();
+  S.idx = -1;
+  localStorage.setItem('lastAlbum', path);
+  // Découpage déplié tant que l'album n'a pas été réglé (ou sur grand écran).
+  const untouched = a.tracks.every((t) => !t.validated) && Object.values(a.parts).every((v) => v == null);
+  $('#parts-card').classList.toggle('collapsed', !(window.innerWidth >= 1250 || untouched));
   show('album');
-  renderTracks();
-  const first = S.album.tracks.findIndex((t) => !t.validated && !t.skip);
-  selectTrack(first >= 0 ? first : 0, window.innerWidth >= 900);
-  if (S.album.analysisMs) toast(`Analyse : ${S.album.tracks.length} piste(s) en ${(S.album.analysisMs / 1000).toFixed(1)} s`);
+  syncSummary();
+  renderParts();
+  renderStrip();
+  const first = a.tracks.findIndex((t) => !t.validated && !t.skip);
+  await selectTrack(first >= 0 ? first : 0);
+  $('#view-album .wrap').scrollTop = 0;
+  if (a.analysisMs) toast(`Analyse : ${a.tracks.length} piste(s) en ${(a.analysisMs / 1000).toFixed(1)} s`);
 }
+$('#parts-toggle').onclick = () => $('#parts-card').classList.toggle('collapsed');
 
-function syncOptState() {
-  $('#opt-title').disabled = !$('#opt-intro').checked;
-  $('#opt-title').parentElement.style.opacity = $('#opt-intro').checked ? 1 : 0.45;
+function updateAlbumSub() {
+  const a = S.album;
+  const nv = a.tracks.filter((t) => t.validated || t.skip).length;
+  const ok = a.tracks.filter((t) => !t.skip && !t.error);
+  const len = median(ok.map((t) => storyLen(t)));
+  $('#album-sub').textContent = `Histoire ≈ ${fmt(len, 0)} en moyenne · dossier : ${a.outName || defaultOutName()}`;
+  $('#strip-stats').textContent = `· ${nv}/${a.tracks.length}`;
 }
-for (const [id, key] of [['#opt-intro', 'removeIntro'], ['#opt-title', 'extractTitle'], ['#opt-outro', 'removeOutro']]) {
-  $(id).onchange = () => {
-    S.album.options[key] = $(id).checked;
-    syncOptState();
-    scheduleSave();
-    renderTracks();
-    drawAll();
-  };
+function defaultOutName() {
+  const s = S.albums.find((x) => x.path === S.album.path);
+  return (s && s.outName) || S.album.name;
+}
+function storyStartEff(t) {
+  const o = S.album.options, c = t.cuts;
+  return o.removeIntro ? (o.extractTitle ? c.storyStart : c.introEnd) : 0;
+}
+function storyLen(t) {
+  const o = S.album.options;
+  return Math.max(0, (o.removeOutro ? t.cuts.outroStart : t.duration) - storyStartEff(t));
 }
 
 // Vrai si la majorité des pistes de l'album ont un jingle de transition après le titre :
@@ -252,57 +338,164 @@ function albumHasJingle() {
   const tr = S.album.tracks.filter((t) => t.auto.introFound);
   return tr.length >= 2 && tr.filter((t) => t.auto.transitionFound).length * 2 > tr.length;
 }
-
 function trackWarn(t) {
   const o = S.album.options;
+  const p = S.album.parts;
   const w = [];
-  if (t.error) w.push('erreur');
-  if (o.removeIntro && !t.auto.introFound) w.push('intro ?');
-  else if (o.removeIntro && t.auto.introConf < 0.5) w.push('intro incertaine');
-  if (o.removeIntro && o.extractTitle && !t.auto.titleFound) w.push('titre ?');
-  else if (o.removeIntro && o.extractTitle && t.auto.introFound && !t.auto.transitionFound && albumHasJingle()) w.push('jingle ?');
-  if (o.removeOutro && !t.auto.outroFound) w.push('outro ?');
+  if (t.error) w.push('erreur de lecture');
+  if (o.removeIntro && p.intro == null && !t.auto.introFound) w.push('intro non trouvée');
+  else if (o.removeIntro && p.intro == null && t.auto.introConf < 0.5) w.push('intro incertaine');
+  if (o.removeIntro && o.extractTitle && p.title == null && !t.auto.titleFound) w.push('titre non trouvé');
+  else if (o.removeIntro && o.extractTitle && p.gap == null && t.auto.introFound && !t.auto.transitionFound && albumHasJingle()) w.push('jingle non trouvé');
+  if (o.removeOutro && p.outro == null && !t.auto.outroFound) w.push('outro non trouvée');
   return w;
 }
 
-function renderTracks() {
+// ------------------------------------------------------------------ découpage de l'album (durées des parties)
+const PARTS = [
+  { k: 'intro', label: 'Intro', color: 'var(--c-intro)', opt: 'removeIntro', ask: 'Durée de l\'intro (secondes), pour toutes les pistes :' },
+  { k: 'title', label: 'Titre', color: 'var(--c-title)', opt: 'extractTitle', ask: 'Durée du titre (secondes), pour toutes les pistes :' },
+  { k: 'gap', label: 'Jingle / pause', color: 'var(--c-gap)', opt: null, ask: 'Durée du jingle ou de la pause entre titre et histoire (secondes) :' },
+  { k: 'outro', label: 'Outro', color: 'var(--c-outro)', opt: 'removeOutro', ask: 'Durée de l\'outro (secondes), pour toutes les pistes :' },
+];
+function durs(t, c = t.cuts) {
+  return { intro: c.introEnd, title: c.titleEnd - c.introEnd, gap: c.storyStart - c.titleEnd, outro: t.duration - c.outroStart };
+}
+function setDurs(t, d) {
+  const c = t.cuts;
+  c.introEnd = Math.max(0, d.intro);
+  c.titleEnd = c.introEnd + Math.max(0, d.title);
+  c.storyStart = c.titleEnd + Math.max(0, d.gap);
+  c.outroStart = t.duration - Math.max(0, d.outro);
+  sanitize(t);
+}
+// Réapplique les durées fixées de l'album à une piste.
+function applyFixed(t) {
+  const p = S.album.parts;
+  const d = durs(t);
+  for (const { k } of PARTS) if (p[k] != null) d[k] = p[k];
+  setDurs(t, d);
+}
+function partEnabled(k) {
+  const o = S.album.options;
+  if (k === 'intro') return o.removeIntro;
+  if (k === 'title' || k === 'gap') return o.removeIntro && o.extractTitle;
+  return o.removeOutro;
+}
+function setPart(k, v) {
   const a = S.album;
-  $('#track-list').innerHTML = a.tracks.map((t, i) => {
-    const c = t.cuts;
-    const o = a.options;
-    const tags = [];
-    if (o.removeIntro) tags.push(`<span class="tag i">intro ${fmtShort(c.introEnd)}</span>`);
-    if (o.removeIntro && o.extractTitle) tags.push(`<span class="tag t">titre ${fmtShort(c.titleEnd - c.introEnd)}</span>`);
-    if (o.removeIntro) tags.push(`<span class="tag s">histoire à ${fmtShort(o.extractTitle ? c.storyStart : c.introEnd)}</span>`);
-    if (o.removeOutro) tags.push(`<span class="tag o">outro ${fmtShort(t.duration - c.outroStart)}</span>`);
-    const w = trackWarn(t);
-    w.forEach((x) => tags.push(`<span class="tag w">${x}</span>`));
-    const st = t.skip ? '<span class="st bad">&#8856;</span>' : t.validated ? '<span class="st ok">&#10004;</span>' : w.length ? '<span class="st warn">&#9888;</span>' : '<span class="st muted">&#9675;</span>';
-    return `<div class="track${i === S.idx ? ' sel' : ''}${t.skip ? ' skip' : ''}" data-i="${i}">
-      <span class="num">${i + 1}</span><span class="tname">${esc(t.name)}</span>${st}
-      <span class="tags">${tags.join('')}</span></div>`;
+  a.parts[k] = v;
+  let unvalidated = 0;
+  for (const t of a.tracks) {
+    if (t.error) continue;
+    const d = durs(t);
+    d[k] = v != null ? v : durs(t, t.auto.cuts)[k];
+    setDurs(t, d);
+    if (t.validated) { t.validated = false; unvalidated++; }
+  }
+  if (unvalidated) a.validated = false;
+  scheduleSave();
+  renderParts();
+  renderStrip();
+  refreshTrack();
+}
+function renderParts() {
+  const a = S.album;
+  const o = a.options;
+  const ok = a.tracks.filter((t) => !t.error);
+  $('#parts').innerHTML = PARTS.map(({ k, label, color, opt }) => {
+    const en = partEnabled(k);
+    const fixed = a.parts[k];
+    let val;
+    if (fixed != null) val = `${num1(fixed)} s`;
+    else {
+      const vs = ok.map((t) => durs(t)[k]);
+      const lo = Math.min(...vs), hi = Math.max(...vs);
+      val = !vs.length ? '--' : hi - lo < 0.15 ? `${num1(median(vs))} s` : `${num1(lo)}–${num1(hi)}`;
+    }
+    const sw = opt
+      ? `<input type="checkbox" data-opt="${opt}"${o[opt] ? ' checked' : ''}${opt === 'extractTitle' && !o.removeIntro ? ' disabled' : ''} />`
+      : '<span class="sw-none"></span>';
+    const verb = { intro: 'retirer', title: 'à part', gap: 'retirer', outro: 'retirer' }[k];
+    return `<div class="part${en ? '' : ' off'}" data-k="${k}">
+      <label class="pname">${sw}<span class="sw-dot" style="background:${color}"></span><span>${label} <span class="muted small">${verb}</span></span></label>
+      <div class="ctl">
+        <button class="btn" data-step="-1" title="-0,1 s (maintenir pour répéter)">&minus;</button>
+        <button class="val ${fixed != null ? 'fixed' : 'auto'}" data-edit title="Saisir une durée">${val}</button>
+        <button class="btn" data-step="1" title="+0,1 s">+</button>
+        <button class="btn autob${fixed == null ? ' on' : ''}" data-auto title="Durée détectée pour chaque piste">Auto</button>
+      </div></div>`;
   }).join('');
-  $$('#track-list .track').forEach((el) => (el.onclick = () => selectTrack(+el.dataset.i, true)));
-  const nv = a.tracks.filter((t) => t.validated || t.skip).length;
-  $('#album-stats').textContent = `${nv}/${a.tracks.length} validée(s)`;
+  const kept = { intro: 'Intro gardée', title: 'Titre non séparé', outro: 'Outro gardée' };
+  $('#parts-sum').textContent = PARTS.map(({ k, label }) => {
+    if (!partEnabled(k)) return k === 'gap' ? null : kept[k];
+    return `${label.split(' ')[0]} ${a.parts[k] != null ? num1(a.parts[k]) + ' s' : 'auto'}`;
+  }).filter(Boolean).join(' · ');
+  $$('#parts [data-opt]').forEach((c) => (c.onchange = () => {
+    a.options[c.dataset.opt] = c.checked;
+    scheduleSave();
+    renderParts();
+    renderStrip();
+    refreshTrack();
+  }));
+  $$('#parts .part').forEach((row) => {
+    const k = row.dataset.k;
+    const cur = () => (a.parts[k] != null ? a.parts[k] : Math.round(median(ok.map((t) => durs(t)[k])) * 10) / 10);
+    row.querySelector('[data-auto]').onclick = () => setPart(k, null);
+    row.querySelector('[data-edit]').onclick = async () => {
+      const r = await ask(PARTS.find((p) => p.k === k).ask + '\n(vide = Auto)', { input: a.parts[k] != null ? num1(a.parts[k]) : num1(cur()), ok: 'Appliquer', inputMode: 'decimal' });
+      if (r === null) return;
+      const v = parseFloat(r.replace(',', '.'));
+      setPart(k, r.trim() === '' || !isFinite(v) ? null : Math.max(0, Math.round(v * 100) / 100));
+    };
+    row.querySelectorAll('[data-step]').forEach((b) => holdRepeat(b, () => {
+      const v = Math.max(0, Math.round((cur() + 0.1 * +b.dataset.step) * 10) / 10);
+      setPart(k, v);
+    }));
+  });
+}
+// Bouton « maintenir pour répéter ».
+function holdRepeat(btn, fn) {
+  let t1 = null, t2 = null;
+  const stop = () => { clearTimeout(t1); clearInterval(t2); t1 = t2 = null; };
+  btn.onpointerdown = (e) => {
+    e.preventDefault();
+    fn();
+    t1 = setTimeout(() => (t2 = setInterval(fn, 90)), 450);
+  };
+  btn.onpointerup = btn.onpointerleave = btn.onpointercancel = stop;
 }
 
-async function selectTrack(i, openEditor) {
-  if (!S.album || i < 0 || i >= S.album.tracks.length) return;
+// ------------------------------------------------------------------ bandeau des pistes
+function renderStrip() {
+  const a = S.album;
+  $('#track-strip').innerHTML = a.tracks.map((t, i) => {
+    const cls = t.skip ? 'skip' : t.validated ? 'ok' : trackWarn(t).length ? 'warn' : '';
+    return `<button class="tchip ${cls}${i === S.idx ? ' sel' : ''}" data-i="${i}" title="${esc(t.name)}">${i + 1}</button>`;
+  }).join('');
+  $$('#track-strip .tchip').forEach((b) => (b.onclick = () => {
+    selectTrack(+b.dataset.i, { play: true });
+    if (!isWide() || window.innerWidth < 1250) $('.checker').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+  updateAlbumSub();
+  syncSummary();
+}
+function renderTrackRow() { clearTimeout(S.rowTimer); S.rowTimer = setTimeout(() => { renderStrip(); renderTrackInfo(); renderPartsSoon(); }, 250); }
+function renderPartsSoon() { clearTimeout(S.partsTimer); S.partsTimer = setTimeout(renderParts, 300); }
+
+// ------------------------------------------------------------------ carte de la piste
+const cur = () => (S.album && S.idx >= 0 ? S.album.tracks[S.idx] : null);
+
+async function selectTrack(i, { play = false } = {}) {
+  const a = S.album;
+  if (!a || i < 0 || i >= a.tracks.length) return;
   stopAudio();
   S.idx = i;
-  const t = S.album.tracks[i];
-  $$('#track-list .track').forEach((el) => el.classList.toggle('sel', +el.dataset.i === i));
-  const sel = $(`#track-list .track[data-i="${i}"]`);
-  if (sel) sel.scrollIntoView({ block: 'nearest' });
-  if (openEditor) $('#view-album').classList.add('editing');
-  $('#editor-empty').hidden = true;
-  $('#editor').hidden = false;
+  const t = a.tracks[i];
+  $$('#track-strip .tchip').forEach((b) => b.classList.toggle('sel', +b.dataset.i === i));
   $('#track-name').value = t.name;
-  updateMeta();
-  $('#btn-skip').classList.toggle('on', t.skip);
-  $('#btn-skip').textContent = t.skip ? 'Exclue' : 'Exclure';
-  if (t.error) { toast(t.error, true, 6000); }
+  renderTrackInfo();
+  if (t.error) toast(t.error, true, 6000);
   if (!S.views[t.path]) {
     try {
       S.views[t.path] = await invoke('track_view', { path: t.path });
@@ -314,67 +507,157 @@ async function selectTrack(i, openEditor) {
   if (S.idx !== i) return;
   setupWaves(t, S.views[t.path]);
   selectMarker(S.marker);
+  if (play && $('#auto-play').checked) playPreset('preview', $('[data-play="preview"]'));
 }
-
-function updateMeta() {
+function renderTrackInfo() {
   const t = cur();
   if (!t) return;
-  const o = S.album.options;
-  const c = t.cuts;
-  let story = (o.removeOutro ? c.outroStart : t.duration) - (o.removeIntro ? (o.extractTitle ? c.storyStart : c.introEnd) : 0);
-  $('#track-meta').textContent = `${t.file} · ${fmt(t.duration, 1)} → histoire ${fmt(Math.max(0, story), 1)}`;
+  const a = S.album;
+  $('#tr-num').textContent = `Piste ${S.idx + 1} / ${a.tracks.length}`;
+  const st = $('#tr-state');
+  const w = trackWarn(t);
+  st.className = t.skip ? 'skip' : t.validated ? 'ok' : w.length ? 'warn' : '';
+  st.textContent = t.skip ? 'exclue' : t.validated ? '✓ validée' : w.length ? 'à vérifier' : 'non validée';
+  $('#track-warn').innerHTML = w.map((x) => `<span class="tag w">&#9888; ${x}</span>`).join('');
+  const o = a.options, c = t.cuts;
+  const parts = [];
+  if (o.removeIntro) parts.push(`intro ${num1(c.introEnd)} s`);
+  if (o.removeIntro && o.extractTitle) parts.push(`titre ${num1(c.titleEnd - c.introEnd)} s`, `jingle ${num1(c.storyStart - c.titleEnd)} s`);
+  if (o.removeOutro) parts.push(`outro ${num1(t.duration - c.outroStart)} s`);
+  $('#track-meta').textContent = `${fmt(t.duration, 0)} → histoire ${fmt(storyLen(t), 0)}${parts.length ? ' · ' + parts.join(' · ') : ''}`;
+  $('#btn-skip').classList.toggle('on', t.skip);
+  $('#btn-skip').textContent = t.skip ? 'Exclue' : 'Exclure';
+  $('#tail-block').hidden = !o.removeOutro;
+  $('#tr-prev').disabled = S.idx <= 0;
+  $('#tr-next').disabled = S.idx >= a.tracks.length - 1;
+  $('#btn-validate').innerHTML = S.idx >= a.tracks.length - 1 ? '&#10003; Valider' : '&#10003; Valider &#8250;';
+}
+// Rafraîchit la piste affichée après un changement global.
+function refreshTrack() {
+  renderTrackInfo();
+  if (S.wHead && cur()) { S.wHead.fit(); S.wTail.fit(); resizeWaves(); selectMarker(S.marker); }
 }
 
-const cur = () => (S.album && S.idx >= 0 ? S.album.tracks[S.idx] : null);
+$('#track-name').oninput = () => { const t = cur(); t.name = $('#track-name').value; scheduleSave(); };
+$('#tr-prev').onclick = () => goTrack(-1);
+$('#tr-next').onclick = () => goTrack(1);
 
-$('#track-name').oninput = () => { const t = cur(); t.name = $('#track-name').value; scheduleSave(); const el = $(`#track-list .track[data-i="${S.idx}"] .tname`); if (el) el.textContent = t.name; };
+// Change de piste avec une petite animation de glissement.
+async function goTrack(dir, fromSwipe = false) {
+  const a = S.album;
+  const j = S.idx + dir;
+  if (!a || j < 0 || j >= a.tracks.length) { if (fromSwipe) bounceCard(); return false; }
+  const card = $('#track-card');
+  const w = card.offsetWidth;
+  card.classList.add('anim');
+  card.style.transform = `translateX(${-dir * w * 0.6}px)`;
+  card.style.opacity = '0';
+  await new Promise((r) => setTimeout(r, 160));
+  card.classList.remove('anim');
+  card.style.transform = `translateX(${dir * w * 0.4}px)`;
+  const p = selectTrack(j, { play: true });
+  requestAnimationFrame(() => {
+    card.classList.add('anim');
+    card.style.transform = '';
+    card.style.opacity = '';
+  });
+  await p;
+  return true;
+}
+function bounceCard() {
+  const card = $('#track-card');
+  card.classList.add('anim');
+  card.style.transform = '';
+  card.style.opacity = '';
+}
 
-$('#btn-prev').onclick = () => selectTrack(S.idx - 1, true);
+// Glisser la carte à gauche / droite pour changer de piste.
+(function setupSwipe() {
+  const card = $('#track-card');
+  let sw = null;
+  card.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' || e.target.closest('canvas, input, [data-nudge]')) return;
+    sw = { x: e.clientX, y: e.clientY, id: e.pointerId, on: false };
+  });
+  card.addEventListener('pointermove', (e) => {
+    if (!sw || e.pointerId !== sw.id) return;
+    const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+    if (!sw.on) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { sw = null; return; }
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+        sw.on = true;
+        card.setPointerCapture(e.pointerId);
+        card.classList.remove('anim');
+      } else return;
+    }
+    const edge = (dx > 0 && S.idx <= 0) || (dx < 0 && S.idx >= S.album.tracks.length - 1);
+    card.style.transform = `translateX(${edge ? dx * 0.3 : dx}px)`;
+    card.style.opacity = String(1 - Math.min(0.5, Math.abs(dx) / card.offsetWidth));
+  });
+  const end = (e) => {
+    if (!sw || e.pointerId !== sw.id) return;
+    const was = sw.on;
+    const dx = e.clientX - sw.x;
+    sw = null;
+    if (!was) return;
+    S.swallowClick = true;
+    setTimeout(() => (S.swallowClick = false), 350);
+    if (Math.abs(dx) > Math.min(90, card.offsetWidth * 0.22)) goTrack(dx < 0 ? 1 : -1, true);
+    else bounceCard();
+  };
+  card.addEventListener('pointerup', end);
+  card.addEventListener('pointercancel', (e) => { if (sw && sw.on) bounceCard(); sw = null; });
+  // Un glissement ne doit pas déclencher le bouton sous le doigt.
+  card.addEventListener('click', (e) => { if (S.swallowClick) { e.stopPropagation(); e.preventDefault(); S.swallowClick = false; } }, true);
+})();
+
 $('#btn-validate').onclick = () => {
   const t = cur();
   if (!t) return;
+  const a = S.album;
   t.validated = true;
+  if (a.tracks.every((x) => x.validated || x.skip)) a.validated = true;
   scheduleSave();
-  renderTracks();
-  const next = S.album.tracks.findIndex((x, k) => k > S.idx && !x.validated && !x.skip);
-  if (next >= 0) selectTrack(next, true);
-  else if (S.idx + 1 < S.album.tracks.length) selectTrack(S.idx + 1, true);
-  else toast('Album entièrement validé — vous pouvez exporter.');
-  if (S.album.tracks.every((x) => x.validated || x.skip)) { S.album.validated = true; scheduleSave(); }
+  renderStrip();
+  renderTrackInfo();
+  if (S.idx + 1 < a.tracks.length) goTrack(1);
+  else if (a.validated) toast('Album entièrement validé ✓ — exportez-le ou passez à l\'album suivant (menu ☰).', false, 5000);
+  else {
+    const k = a.tracks.findIndex((x) => !x.validated && !x.skip);
+    toast(`Dernière piste. Il reste des pistes à valider (n° ${k + 1}).`);
+  }
 };
 $('#btn-skip').onclick = () => {
   const t = cur();
   t.skip = !t.skip;
-  $('#btn-skip').classList.toggle('on', t.skip);
-  $('#btn-skip').textContent = t.skip ? 'Exclue' : 'Exclure';
   scheduleSave();
-  renderTracks();
+  renderStrip();
+  renderTrackInfo();
 };
 $('#btn-reset').onclick = () => {
   const t = cur();
   t.cuts = { ...t.auto.cuts };
+  applyFixed(t);
   t.validated = false;
   scheduleSave();
-  renderTracks();
-  drawAll();
-  selectMarker(S.marker);
+  renderStrip();
+  refreshTrack();
 };
-$('#btn-validate-all').onclick = () => {
-  S.album.tracks.forEach((t) => { if (!t.error) t.validated = true; });
-  S.album.validated = true;
+$('#btn-validate-all').onclick = async () => {
+  const a = S.album;
+  const w = a.tracks.filter((t) => !t.validated && !t.skip && trackWarn(t).length).length;
+  if (w && !(await ask(`${w} piste(s) ont un avertissement (⚠).\nTout valider quand même ?`, { ok: 'Tout valider' }))) return;
+  a.tracks.forEach((t) => { if (!t.error) t.validated = true; });
+  a.validated = true;
   scheduleSave();
-  renderTracks();
+  renderStrip();
+  renderTrackInfo();
   toast('Toutes les pistes sont validées.');
-};
-$('#btn-reanalyze').onclick = async () => {
-  if (!(await ask('Relancer la détection automatique ?\nVos ajustements manuels de cet album seront remplacés.', { ok: 'Ré-analyser' }))) return;
-  await openAlbum(S.album.path, true);
 };
 
 function scheduleSave() {
   clearTimeout(S.saveTimer);
   S.saveTimer = setTimeout(flushSave, 500);
-  updateMeta();
 }
 function flushSave() {
   if (!S.album) return;
@@ -384,11 +667,15 @@ function flushSave() {
 }
 
 // ------------------------------------------------------------------ export
+function exportMsg(r) {
+  return `${r.count} histoire(s)${r.titles ? ` + ${r.titles} titre(s)` : ''}`;
+}
 $('#btn-export').onclick = async () => {
   const a = S.album;
   const pending = a.tracks.filter((t) => !t.validated && !t.skip).length;
-  if (pending && !(await ask(`${pending} piste(s) non validée(s).\nExporter quand même avec les réglages actuels ?`, { ok: 'Exporter' }))) return;
+  if (pending && !(await ask(`${pending} piste(s) pas encore validée(s).\nExporter quand même avec les réglages actuels ?`, { ok: 'Exporter' }))) return;
   flushSave();
+  stopAudio();
   busy(true, 'Export…');
   try {
     const r = await invoke('export_album', { album: a });
@@ -398,12 +685,59 @@ $('#btn-export').onclick = async () => {
     } else {
       a.exportedTo = r.dir;
       a.validated = true;
-      toast(`${r.count} histoire(s)${r.titles ? ` + ${r.titles} titre(s)` : ''} exportée(s) en ${(r.ms / 1000).toFixed(1)} s → ${r.dir}`, false, 7000);
+      syncSummary();
+      const next = selectedAlbums().find((x) => x.path !== a.path && x.status !== 'exported');
+      const go = await ask(`${exportMsg(r)} exporté(s) en ${(r.ms / 1000).toFixed(1)} s dans :\n${r.dir}`, { ok: next ? 'Album suivant ›' : 'OK', cancel: next ? 'Rester' : null });
+      if (go && next) openAlbum(next.path, false);
     }
   } catch (e) {
     busy(false);
     toast(String(e), true, 8000);
   }
+};
+
+$('#btn-export-all').onclick = async () => {
+  drawer(false);
+  const sel = selectedAlbums();
+  if (!sel.length) return;
+  const settings = await call('get_settings');
+  const dir = settings.exportDir || settings.defaultExportDir;
+  const unchecked = sel.reduce((n, a) => n + Math.max(0, a.nTracks - a.nValidated), 0);
+  const msg = `Exporter ${sel.length} album(s) dans :\n${dir}\n\nUn dossier propre par album (histoires + sous-dossier « titres »).` +
+    (unchecked ? `\n\n${unchecked} piste(s) n'ont pas été validées : la détection automatique et les durées fixées seront utilisées.` : '');
+  if (!(await ask(msg, { ok: 'Tout exporter' }))) return;
+  flushSave();
+  stopAudio();
+  S.cancelAll = false;
+  const done = [], failed = [];
+  let stories = 0, titles = 0;
+  const t0 = performance.now();
+  for (let k = 0; k < sel.length && !S.cancelAll; k++) {
+    const s = sel[k];
+    busy(true, `Album ${k + 1}/${sel.length} · ${s.name}`);
+    try {
+      const a = S.album && S.album.path === s.path ? S.album : await invoke('open_album', { path: s.path, force: false });
+      if (S.cancelAll) break;
+      $('#busy-label').textContent = `Export ${k + 1}/${sel.length} · ${s.name}`;
+      const r = await invoke('export_album', { album: a });
+      stories += r.count; titles += r.titles;
+      if (r.errors.length) failed.push(`${s.name} : ${r.errors[0]}`);
+      else {
+        done.push(s.name);
+        s.status = 'exported';
+        s.nValidated = s.nTracks;
+        if (S.album && S.album.path === s.path) { S.album.exportedTo = r.dir; S.album.validated = true; }
+      }
+    } catch (e) {
+      failed.push(`${s.name} : ${e}`);
+    }
+  }
+  busy(false);
+  renderNav();
+  renderLibrary();
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
+  await ask(`${done.length}/${sel.length} album(s) exporté(s) en ${secs} s : ${stories} histoire(s)${titles ? `, ${titles} titre(s)` : ''}.\nDossier : ${dir}` +
+    (S.cancelAll ? '\n\nExport interrompu.' : '') + (failed.length ? `\n\nErreurs :\n${failed.join('\n')}` : ''), { cancel: null });
 };
 
 // ------------------------------------------------------------------ menu album
@@ -421,8 +755,17 @@ $$('#menu button').forEach((b) => (b.onclick = async () => {
   const t = cur();
   const a = S.album;
   switch (b.dataset.act) {
+    case 'rename': {
+      const r = await ask('Nom du dossier exporté pour cet album :', { input: a.outName || defaultOutName(), ok: 'Renommer' });
+      if (r === null) return;
+      a.outName = r.trim() && r.trim() !== defaultOutName() ? r.trim() : null;
+      scheduleSave();
+      updateAlbumSub();
+      break;
+    }
     case 'reanalyze':
-      $('#btn-reanalyze').click();
+      if (!(await ask('Relancer la détection automatique ?\nLes durées fixées et vos ajustements de cet album seront remplacés.', { ok: 'Ré-analyser' }))) return;
+      await openAlbum(a.path, true);
       break;
     case 'tpl-intro':
     case 'tpl-outro': {
@@ -434,34 +777,17 @@ $$('#menu button').forEach((b) => (b.onclick = async () => {
       toast('Modèle mémorisé : il sera recherché dans les autres albums.');
       break;
     }
-    case 'shift-all': {
-      const key = await ask('Marqueur à décaler sur toutes les pistes :', { options: [['introEnd', 'Fin intro'], ['titleEnd', 'Fin titre'], ['storyStart', 'Début histoire'], ['outroStart', 'Début outro']], ok: 'Suivant' });
-      if (!key) return;
-      const d = parseFloat(((await ask('Décalage en secondes (ex. -0,2 ou 0,5) :', { input: '0,1', ok: 'Appliquer' })) || '').replace(',', '.'));
-      if (!isFinite(d)) return;
-      a.tracks.forEach((x) => { x.cuts[key] += d; sanitize(x); });
-      scheduleSave(); renderTracks(); drawAll(); selectMarker(S.marker);
-      toast(`Décalage de ${d} s appliqué à ${a.tracks.length} piste(s).`);
-      break;
-    }
-    case 'copy-cut': {
-      if (!t) return;
-      const ie = t.cuts.introEnd;
-      a.tracks.forEach((x) => {
-        if (x === t) return;
-        const d = ie - x.cuts.introEnd;
-        x.cuts.introEnd = ie;
-        if (!a.options.extractTitle) { x.cuts.titleEnd = Math.max(x.cuts.titleEnd, ie); x.cuts.storyStart = Math.max(x.cuts.storyStart, ie); }
-        else if (d > 0) { x.cuts.titleEnd = Math.max(x.cuts.titleEnd, ie); x.cuts.storyStart = Math.max(x.cuts.storyStart, x.cuts.titleEnd); }
-        sanitize(x);
-      });
-      scheduleSave(); renderTracks(); drawAll();
-      toast(`Fin d'intro à ${fmt(ie)} appliquée à toutes les pistes.`);
-      break;
-    }
     case 'open-export':
       if (a.exportedTo) invoke('reveal', { path: a.exportedTo }).catch(() => toast(a.exportedTo));
       else toast('Album pas encore exporté.');
+      break;
+    case 'unselect':
+      S.selected.delete(a.path);
+      selectionChanged();
+      leaveAlbum();
+      S.album = null;
+      show('library');
+      toast('Album retiré de vos albums.');
       break;
     case 'forget':
       if (!(await ask('Oublier les réglages et validations de cet album ?', { ok: 'Oublier' }))) return;
@@ -492,14 +818,14 @@ function markerAvailable(m) {
 function selectMarker(m) {
   if (!markerAvailable(m)) m = MARKERS.find(markerAvailable) || m;
   S.marker = m;
+  const any = MARKERS.some(markerAvailable);
+  $('.marker-bar').hidden = !any;
   $$('#marker-chips .chip').forEach((c) => {
     c.classList.toggle('active', c.dataset.m === m);
-    c.disabled = !markerAvailable(c.dataset.m);
-    c.style.opacity = c.disabled ? 0.4 : 1;
+    c.hidden = !markerAvailable(c.dataset.m);
   });
   const t = cur();
   $('#marker-time').textContent = t ? fmt(t.cuts[m]) : '--';
-  // S'assurer que le marqueur est visible.
   const v = m === 'outroStart' ? S.wTail : S.wHead;
   if (v && t) v.ensureVisible(t.cuts[m]);
   drawAll();
@@ -519,23 +845,23 @@ function setMarker(m, val, linkStory = true) {
   if (m === 'titleEnd') { c.titleEnd = Math.max(c.titleEnd, c.introEnd); c.storyStart = Math.max(c.storyStart, c.titleEnd); c.outroStart = Math.max(c.outroStart, c.storyStart); }
   if (m === 'storyStart') { c.storyStart = Math.max(c.storyStart, c.titleEnd); c.outroStart = Math.max(c.outroStart, c.storyStart); }
   if (m === 'outroStart') { c.outroStart = Math.max(c.outroStart, c.storyStart); }
-  t.validated = false;
+  if (t.validated) { t.validated = false; S.album.validated = false; }
   $('#marker-time').textContent = fmt(c[S.marker]);
   scheduleSave();
   drawAll();
 }
-$$('[data-nudge]').forEach((b) => (b.onclick = () => {
+$$('[data-nudge]').forEach((b) => holdRepeat(b, () => {
   const t = cur();
   if (!t) return;
   setMarker(S.marker, t.cuts[S.marker] + parseFloat(b.dataset.nudge));
   renderTrackRow();
 }));
-function renderTrackRow() { clearTimeout(S.rowTimer); S.rowTimer = setTimeout(renderTracks, 250); }
 
 // ------------------------------------------------------------------ audio
 let actx = null;
-const player = { src: null, t0: 0, t1: 0, start: 0, raf: 0, btn: null };
+const player = { src: null, segs: [], start: 0, raf: 0, btn: null };
 function stopAudio() {
+  player.token = (player.token || 0) + 1;
   if (player.src) { try { player.src.stop(); } catch (e) {} player.src = null; }
   cancelAnimationFrame(player.raf);
   if (player.btn) player.btn.classList.remove('playing');
@@ -543,67 +869,81 @@ function stopAudio() {
   S.playhead = null;
   drawAll();
 }
-async function playRange(t0, t1, btn) {
+// Joue une suite d'extraits [début, fin] de la piste courante, séparés par un court silence.
+async function playSegments(segs, btn) {
   const t = cur();
   if (!t) return;
   stopAudio();
-  t0 = Math.max(0, t0);
-  t1 = Math.min(t.duration, t1);
-  if (t1 - t0 < 0.05) return;
+  segs = segs.map(([a, b]) => [Math.max(0, a), Math.min(t.duration, b)]).filter(([a, b]) => b - a >= 0.05);
+  if (!segs.length) return;
   if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
   if (actx.state === 'suspended') await actx.resume();
-  const token = (player.token = (player.token || 0) + 1);
-  let buf;
+  const token = player.token;
+  if (btn) { btn.classList.add('playing'); player.btn = btn; }
+  let clips;
   try {
-    buf = await invoke('clip', { path: t.path, start: t0, end: t1 });
-  } catch (e) { toast(String(e), true); return; }
+    clips = await Promise.all(segs.map(([a, b]) => invoke('clip', { path: t.path, start: a, end: b })));
+  } catch (e) { toast(String(e), true); stopAudio(); return; }
   if (token !== player.token) return;
-  const ab = buf instanceof ArrayBuffer ? buf : new Uint8Array(buf).buffer;
-  const sr = new DataView(ab).getUint32(0, true);
-  const pcm = new Int16Array(ab, 4, (ab.byteLength - 4) >> 1);
-  const audio = actx.createBuffer(1, Math.max(1, pcm.length), sr);
+  const GAP = 0.4;
+  const pcms = clips.map((buf) => {
+    const ab = buf instanceof ArrayBuffer ? buf : new Uint8Array(buf).buffer;
+    return { sr: new DataView(ab).getUint32(0, true), pcm: new Int16Array(ab, 4, (ab.byteLength - 4) >> 1) };
+  });
+  const sr = pcms[0].sr;
+  const gapN = Math.round(GAP * sr);
+  const total = pcms.reduce((n, p) => n + p.pcm.length, 0) + gapN * (pcms.length - 1);
+  const audio = actx.createBuffer(1, Math.max(1, total), sr);
   const ch = audio.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const map = [];
+  let off = 0;
+  pcms.forEach((p, k) => {
+    for (let i = 0; i < p.pcm.length; i++) ch[off + i] = p.pcm[i] / 32768;
+    map.push({ off: off / sr, len: p.pcm.length / sr, t0: segs[k][0] });
+    off += p.pcm.length + gapN;
+  });
   const src = actx.createBufferSource();
   src.buffer = audio;
   src.connect(actx.destination);
   src.onended = () => { if (player.src === src) stopAudio(); };
   player.src = src;
-  player.t0 = t0;
-  player.t1 = t0 + audio.duration;
   player.start = actx.currentTime;
-  player.btn = btn || null;
-  if (btn) btn.classList.add('playing');
+  if (btn) { btn.classList.add('playing'); player.btn = btn; }
   src.start();
   const tick = () => {
     if (player.src !== src) return;
-    S.playhead = player.t0 + (actx.currentTime - player.start);
+    const e = actx.currentTime - player.start;
+    const m = map.find((x) => e >= x.off && e < x.off + x.len);
+    S.playhead = m ? m.t0 + (e - m.off) : null;
     drawAll();
     player.raf = requestAnimationFrame(tick);
   };
   tick();
 }
+const playRange = (t0, t1, btn) => playSegments([[t0, t1]], btn);
 function playPreset(kind, btn) {
   const t = cur();
   if (!t) return;
-  const c = t.cuts;
+  const c = t.cuts, o = S.album.options;
+  if (player.src && player.btn === btn && btn) return stopAudio();
   switch (kind) {
     case 'stop': return stopAudio();
+    case 'preview': {
+      // Ce qu'entendra l'enfant : le titre seul, puis le début de l'histoire.
+      const s = storyStartEff(t);
+      const segs = [];
+      if (o.removeIntro && o.extractTitle && c.titleEnd - c.introEnd > 0.1) segs.push([c.introEnd, c.titleEnd]);
+      segs.push([s, s + 5]);
+      return playSegments(segs, btn);
+    }
     case 'introJoin': return playRange(c.introEnd - 2.5, c.introEnd + 2, btn);
-    case 'title': return c.titleEnd - c.introEnd > 0.1 ? playRange(c.introEnd, c.titleEnd, btn) : toast('Pas de titre détecté pour cette piste.');
-    case 'storyStart': return playRange(c.storyStart, c.storyStart + 6, btn);
-    case 'storyEnd': return playRange(c.outroStart - 6, c.outroStart, btn);
+    case 'title': return c.titleEnd - c.introEnd > 0.1 ? playRange(c.introEnd, c.titleEnd, btn) : toast('Pas de titre pour cette piste.');
+    case 'storyStart': return playRange(storyStartEff(t), storyStartEff(t) + 6, btn);
+    case 'storyEnd': { const e = o.removeOutro ? c.outroStart : t.duration; return playRange(e - 6, e, btn); }
     case 'outroJoin': return playRange(c.outroStart - 2, c.outroStart + 2.5, btn);
   }
 }
 $$('[data-play]').forEach((b) => (b.onclick = () => playPreset(b.dataset.play, b)));
-function playSelection() {
-  const t = cur();
-  if (!t) return;
-  if (player.src) return stopAudio();
-  const v = t.cuts[S.marker];
-  playRange(v - 2, v + 2.5);
-}
 
 // ------------------------------------------------------------------ formes d'onde
 class WaveView {
@@ -860,9 +1200,9 @@ function setupWaves(track, view) {
   S.wTail.setData(track, view.tail, view.duration);
   resizeWaves();
 }
-function resizeWaves() { if (S.wHead && !$('#editor').hidden) { S.wHead.resize(); S.wTail.resize(); } }
+function resizeWaves() { if (S.wHead && S.view === 'album') { S.wHead.resize(); if (!$('#tail-block').hidden) S.wTail.resize(); } }
 function drawAll() { if (S.wHead) { S.wHead.draw(); S.wTail.draw(); } }
-window.addEventListener('resize', () => requestAnimationFrame(resizeWaves));
+window.addEventListener('resize', () => requestAnimationFrame(() => { resizeWaves(); if (isWide()) drawer(false); }));
 $$('[data-zoom]').forEach((b) => (b.onclick = () => {
   const [k, d] = b.dataset.zoom.split(':');
   const v = k === 'head' ? S.wHead : S.wTail;
@@ -872,17 +1212,17 @@ $$('[data-zoom]').forEach((b) => (b.onclick = () => {
 
 // ------------------------------------------------------------------ clavier (bureau)
 document.addEventListener('keydown', (e) => {
-  if (S.view !== 'album' || !cur()) return;
+  if (S.view !== 'album' || !cur() || !$('#dlg').hidden) return;
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   const step = e.shiftKey ? 0.5 : e.altKey ? 0.01 : 0.05;
   switch (e.key) {
-    case ' ': e.preventDefault(); playSelection(); break;
-    case 'ArrowLeft': e.preventDefault(); setMarker(S.marker, cur().cuts[S.marker] - step); renderTrackRow(); break;
-    case 'ArrowRight': e.preventDefault(); setMarker(S.marker, cur().cuts[S.marker] + step); renderTrackRow(); break;
+    case ' ': e.preventDefault(); player.src ? stopAudio() : playPreset('preview', $('[data-play="preview"]')); break;
+    case 'ArrowLeft': case 'p': case 'P': e.preventDefault(); goTrack(-1); break;
+    case 'ArrowRight': case 'n': case 'N': e.preventDefault(); goTrack(1); break;
+    case ',': case '<': e.preventDefault(); setMarker(S.marker, cur().cuts[S.marker] - step); renderTrackRow(); break;
+    case '.': case '>': e.preventDefault(); setMarker(S.marker, cur().cuts[S.marker] + step); renderTrackRow(); break;
     case '1': case '2': case '3': case '4': selectMarker(MARKERS[+e.key - 1]); break;
     case 'Enter': e.preventDefault(); $('#btn-validate').click(); break;
-    case 'n': case 'N': case 'ArrowDown': e.preventDefault(); selectTrack(S.idx + 1, true); break;
-    case 'p': case 'P': case 'ArrowUp': e.preventDefault(); selectTrack(S.idx - 1, true); break;
     case 't': case 'T': playPreset('title'); break;
     case 'Escape': stopAudio(); break;
   }
@@ -890,6 +1230,7 @@ document.addEventListener('keydown', (e) => {
 
 // ------------------------------------------------------------------ réglages
 async function openSettings() {
+  leaveAlbum();
   S.settings = await call('get_settings');
   const s = S.settings;
   $('#set-export-dir').value = s.exportDir || s.defaultExportDir;
@@ -907,7 +1248,6 @@ async function openSettings() {
   $('#about').textContent = `AlbumTrim ${S.info.version} · ${S.info.platform}. Les fichiers d'origine ne sont jamais modifiés : tout est écrit dans le dossier d'export.`;
   renderTemplates();
   show('settings');
-  $('#subtitle').textContent = 'Réglages';
 }
 async function renderTemplates() {
   const list = await call('list_templates');
@@ -923,11 +1263,13 @@ $('#btn-pick-export').onclick = async () => {
 $('#btn-save-settings').onclick = async () => {
   const s = S.settings;
   const dir = $('#set-export-dir').value.trim();
-  const num = (id, def) => { const v = parseFloat($(id).value); return isFinite(v) ? v : def; };
+  const num = (id, def) => { const v = parseFloat(String($(id).value).replace(',', '.')); return isFinite(v) ? v : def; };
   const settings = {
     exportDir: dir && dir !== s.defaultExportDir ? dir : null,
     lastRoot: s.lastRoot,
+    selected: [...S.selected],
     export: {
+      ...s.export,
       lossless: $('#set-lossless').checked,
       exportTitles: $('#set-titles').checked,
       writeTags: $('#set-tags').checked,
@@ -946,19 +1288,26 @@ $('#btn-save-settings').onclick = async () => {
   };
   await call('set_settings', { settings });
   toast('Réglages enregistrés.');
-  $('#btn-back').click();
+  if (S.root) await refreshAlbums();
+  show(S.lastMainView === 'album' && S.album ? 'album' : 'library');
 };
 
 // ------------------------------------------------------------------ démarrage
 (async function init() {
   S.info = await invoke('app_info');
   document.body.classList.toggle('mobile', !!S.info.mobile);
+  $('#auto-play').checked = localStorage.getItem('autoPlay') !== '0';
+  $('#auto-play').onchange = () => localStorage.setItem('autoPlay', $('#auto-play').checked ? '1' : '0');
   S.settings = await invoke('get_settings');
-  show('home');
+  S.selected = new Set(S.settings.selected || []);
+  show('library');
   if (S.settings.lastRoot) {
     S.root = S.settings.lastRoot;
     await refreshAlbums();
   } else {
-    renderAlbums();
+    renderLibrary();
   }
+  // Reprise : dernier album ouvert s'il fait partie des albums retenus.
+  const last = localStorage.getItem('lastAlbum');
+  if (last && S.selected.has(last) && S.albums.some((a) => a.path === last)) openAlbum(last, false);
 })();

@@ -11,28 +11,30 @@ en écriture atomique (fichier temporaire puis renommage).
 
 ## Utilisation
 
-1. **Bibliothèque** : choisissez le dossier racine. Chaque sous-dossier contenant des fichiers audio
-   est un album.
-2. **Album** : l'analyse est automatique (quelques secondes). Pour chaque piste, la forme d'onde du
-   début et de la fin s'affiche avec 4 marqueurs :
-   - **I** (rouge) : fin de l'intro, qui est aussi le début du titre ;
-   - **T** (jaune) : fin du titre ;
-   - **H** (bleu) : début de l'histoire (la pause entre titre et histoire est supprimée) ;
-   - **O** (orange) : début de l'outro.
-3. **Vérifier** : boutons d'écoute (*Raccord intro*, *Titre*, *Début/Fin histoire*, *Raccord outro*),
-   ou appui sur la forme d'onde pour écouter à partir de ce point.
-4. **Ajuster** : faites glisser un marqueur, ou utilisez les boutons ±0,05 s / ±0,5 s. Zoom par
-   pincement, molette ou boutons ; déplacement en faisant glisser le fond.
-5. **Valider** chaque piste (*Valider & suivante*), puis **Exporter**.
+1. **Bibliothèque** (menu ☰) : choisissez le dossier racine, puis **cochez les albums à garder**.
+   Chaque sous-dossier contenant des fichiers audio est un album.
+2. **Mes albums** : les albums cochés sont listés dans le menu ☰, avec leur avancement. Touchez-en un
+   pour l'ouvrir ; l'analyse est automatique (quelques secondes).
+3. **Découpage de l'album** : pour chaque partie (intro, titre, jingle/pause, outro), cochez si elle
+   doit être retirée ou séparée, puis laissez **Auto** (durée détectée pour chaque piste) ou fixez une
+   durée commune avec − / + (maintenir pour répéter) ou en touchant la valeur.
+4. **Vérifier les pistes** : une carte par piste. **Glissez la carte vers la gauche ou la droite** pour
+   passer d'une piste à l'autre ; avec « auto », l'**aperçu** (le titre seul, puis le début de
+   l'histoire) est joué à chaque changement. Le bandeau numéroté montre les pistes validées (vert), à
+   vérifier (orange) et exclues. Si besoin, faites glisser un marqueur sur la forme d'onde
+   (I : fin de l'intro, T : fin du titre, H : début de l'histoire, O : début de l'outro) ou utilisez
+   les boutons ±0,05 s / ±0,5 s, puis **Valider ›** passe à la piste suivante.
+5. **Exporter** : un album (bouton sous les pistes) ou **tous les albums cochés** (menu ☰ →
+   *Tout exporter*). Chaque album donne un dossier propre : `01 - Titre.mp3`, … et un sous-dossier
+   `titres/`. Un nouvel export remplace les fichiers `NN - ….mp3` de l'export précédent.
 
-Raccourcis clavier (Windows) : `Espace` écoute autour du marqueur, `←/→` le déplacent de 50 ms
-(`Maj` : 0,5 s, `Alt` : 10 ms), `1`-`4` choisissent le marqueur, `Entrée` valide, `N`/`P` passent à la
-piste suivante ou précédente, `T` écoute le titre.
+Raccourcis clavier (Windows) : `←/→` piste précédente ou suivante, `Espace` aperçu, `Entrée` valider,
+`1`-`4` choisir le marqueur, `,` / `.` le déplacer de 50 ms (`Maj` : 0,5 s, `Alt` : 10 ms), `T` écouter
+le titre.
 
-Options par album : retirer l'intro, extraire le titre, retirer l'outro. Le menu ⋮ propose de décaler
-un marqueur sur toutes les pistes, d'appliquer une durée d'intro à tout l'album, ou de **mémoriser une
-intro/outro comme modèle** : elle sera ensuite reconnue dans les albums où la comparaison entre pistes
-ne suffit pas (album d'une seule piste, par exemple).
+Le menu ⋮ d'un album permet de renommer le dossier exporté, de relancer l'analyse, ou de **mémoriser
+une intro/outro comme modèle** : elle sera ensuite reconnue dans les albums où la comparaison entre
+pistes ne suffit pas (album d'une seule piste, par exemple).
 
 ## Comment fonctionne la détection
 

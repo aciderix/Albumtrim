@@ -151,6 +151,7 @@ button, input, select { font: inherit; color: inherit; }
 .part .autob.on { background: var(--accent2); color: #04203d; border-color: var(--accent2); font-weight: 700; }
 .part.off .ctl { opacity: .35; pointer-events: none; }
 .parts-hint { margin-top: 8px; }
+.pman { color: var(--accent2); }
 .sw-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 
 #track-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 5px; }

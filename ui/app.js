@@ -373,9 +373,12 @@ function setDurs(t, d) {
 function applyFixed(t) {
   const p = S.album.parts;
   const d = durs(t);
-  for (const { k } of PARTS) if (p[k] != null) d[k] = p[k];
+  for (const { k } of PARTS) if (p[k] != null && !isManual(t, k)) d[k] = p[k];
   setDurs(t, d);
 }
+const isManual = (t, k) => !!(t.manual && t.manual[k]);
+const MARKER_PART = { introEnd: 'intro', titleEnd: 'title', storyStart: 'gap', outroStart: 'outro' };
+const nManual = (k) => S.album.tracks.filter((t) => isManual(t, k)).length;
 function partEnabled(k) {
   const o = S.album.options;
   if (k === 'intro') return o.removeIntro;
@@ -387,7 +390,7 @@ function setPart(k, v) {
   a.parts[k] = v;
   let unvalidated = 0;
   for (const t of a.tracks) {
-    if (t.error) continue;
+    if (t.error || isManual(t, k)) continue;
     const d = durs(t);
     d[k] = v != null ? v : durs(t, t.auto.cuts)[k];
     setDurs(t, d);
@@ -395,9 +398,9 @@ function setPart(k, v) {
   }
   if (unvalidated) a.validated = false;
   scheduleSave();
-  renderParts();
+  updateParts();
   renderStrip();
-  refreshTrack();
+  refreshTrack(false);
 }
 function renderParts() {
   const a = S.album;
@@ -405,32 +408,20 @@ function renderParts() {
   const ok = a.tracks.filter((t) => !t.error);
   $('#parts').innerHTML = PARTS.map(({ k, label, color, opt }) => {
     const en = partEnabled(k);
-    const fixed = a.parts[k];
-    let val;
-    if (fixed != null) val = `${num1(fixed)} s`;
-    else {
-      const vs = ok.map((t) => durs(t)[k]);
-      const lo = Math.min(...vs), hi = Math.max(...vs);
-      val = !vs.length ? '--' : hi - lo < 0.15 ? `${num1(median(vs))} s` : `${num1(lo)}–${num1(hi)}`;
-    }
     const sw = opt
       ? `<input type="checkbox" data-opt="${opt}"${o[opt] ? ' checked' : ''}${opt === 'extractTitle' && !o.removeIntro ? ' disabled' : ''} />`
       : '<span class="sw-none"></span>';
     const verb = { intro: 'retirer', title: 'à part', gap: 'retirer', outro: 'retirer' }[k];
     return `<div class="part${en ? '' : ' off'}" data-k="${k}">
-      <label class="pname">${sw}<span class="sw-dot" style="background:${color}"></span><span>${label} <span class="muted small">${verb}</span></span></label>
+      <label class="pname">${sw}<span class="sw-dot" style="background:${color}"></span><span>${label} <span class="muted small">${verb}</span><span class="pman small"></span></span></label>
       <div class="ctl">
         <button class="btn" data-step="-1" title="-0,1 s (maintenir pour répéter)">&minus;</button>
-        <button class="val ${fixed != null ? 'fixed' : 'auto'}" data-edit title="Saisir une durée">${val}</button>
+        <button class="val" data-edit title="Saisir une durée"></button>
         <button class="btn" data-step="1" title="+0,1 s">+</button>
-        <button class="btn autob${fixed == null ? ' on' : ''}" data-auto title="Durée détectée pour chaque piste">Auto</button>
+        <button class="btn autob" data-auto title="Durée détectée pour chaque piste">Auto</button>
       </div></div>`;
   }).join('');
-  const kept = { intro: 'Intro gardée', title: 'Titre non séparé', outro: 'Outro gardée' };
-  $('#parts-sum').textContent = PARTS.map(({ k, label }) => {
-    if (!partEnabled(k)) return k === 'gap' ? null : kept[k];
-    return `${label.split(' ')[0]} ${a.parts[k] != null ? num1(a.parts[k]) + ' s' : 'auto'}`;
-  }).filter(Boolean).join(' · ');
+  updateParts();
   $$('#parts [data-opt]').forEach((c) => (c.onchange = () => {
     a.options[c.dataset.opt] = c.checked;
     scheduleSave();
@@ -454,16 +445,52 @@ function renderParts() {
     }));
   });
 }
-// Bouton « maintenir pour répéter ».
+// Met à jour les valeurs affichées du découpage, sans reconstruire les boutons.
+function updateParts() {
+  const a = S.album;
+  const ok = a.tracks.filter((t) => !t.error);
+  $$('#parts .part').forEach((row) => {
+    const k = row.dataset.k;
+    const fixed = a.parts[k];
+    let val;
+    if (fixed != null) val = `${num1(fixed)} s`;
+    else {
+      const vs = ok.map((t) => durs(t)[k]);
+      const lo = Math.min(...vs), hi = Math.max(...vs);
+      val = !vs.length ? '--' : hi - lo < 0.15 ? `${num1(median(vs))} s` : `${num1(lo)}–${num1(hi)}`;
+    }
+    const v = row.querySelector('.val');
+    v.textContent = val;
+    v.className = `val ${fixed != null ? 'fixed' : 'auto'}`;
+    row.querySelector('.autob').classList.toggle('on', fixed == null);
+    const n = nManual(k);
+    row.querySelector('.pman').textContent = n ? ` · ${n} ajustée${n > 1 ? 's' : ''} à la main` : '';
+  });
+  const kept = { intro: 'Intro gardée', title: 'Titre non séparé', outro: 'Outro gardée' };
+  $('#parts-sum').textContent = PARTS.map(({ k, label }) => {
+    if (!partEnabled(k)) return k === 'gap' ? null : kept[k];
+    return `${label.split(' ')[0]} ${a.parts[k] != null ? num1(a.parts[k]) + ' s' : 'auto'}`;
+  }).filter(Boolean).join(' · ');
+}
+// Bouton « maintenir pour répéter ». L'arrêt est écouté sur toute la fenêtre :
+// il se produit même si le doigt glisse hors du bouton.
+const HOLD = { t1: null, t2: null };
+function holdStop() { clearTimeout(HOLD.t1); clearInterval(HOLD.t2); HOLD.t1 = HOLD.t2 = null; }
+for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, holdStop);
+document.addEventListener('visibilitychange', holdStop);
 function holdRepeat(btn, fn) {
-  let t1 = null, t2 = null;
-  const stop = () => { clearTimeout(t1); clearInterval(t2); t1 = t2 = null; };
   btn.onpointerdown = (e) => {
     e.preventDefault();
+    holdStop();
     fn();
-    t1 = setTimeout(() => (t2 = setInterval(fn, 90)), 450);
+    let n = 0;
+    HOLD.t1 = setTimeout(() => (HOLD.t2 = setInterval(() => {
+      // Sécurité : jamais plus de 10 s de répétition, ni sur un bouton retiré.
+      if (!btn.isConnected || ++n > 110) return holdStop();
+      fn();
+    }, 90)), 450);
   };
-  btn.onpointerup = btn.onpointerleave = btn.onpointercancel = stop;
+  btn.onpointerleave = holdStop;
 }
 
 // ------------------------------------------------------------------ bandeau des pistes
@@ -481,7 +508,7 @@ function renderStrip() {
   syncSummary();
 }
 function renderTrackRow() { clearTimeout(S.rowTimer); S.rowTimer = setTimeout(() => { renderStrip(); renderTrackInfo(); renderPartsSoon(); }, 250); }
-function renderPartsSoon() { clearTimeout(S.partsTimer); S.partsTimer = setTimeout(renderParts, 300); }
+function renderPartsSoon() { clearTimeout(S.partsTimer); S.partsTimer = setTimeout(updateParts, 300); }
 
 // ------------------------------------------------------------------ carte de la piste
 const cur = () => (S.album && S.idx >= 0 ? S.album.tracks[S.idx] : null);
@@ -521,9 +548,12 @@ function renderTrackInfo() {
   $('#track-warn').innerHTML = w.map((x) => `<span class="tag w">&#9888; ${x}</span>`).join('');
   const o = a.options, c = t.cuts;
   const parts = [];
-  if (o.removeIntro) parts.push(`intro ${num1(c.introEnd)} s`);
-  if (o.removeIntro && o.extractTitle) parts.push(`titre ${num1(c.titleEnd - c.introEnd)} s`, `jingle ${num1(c.storyStart - c.titleEnd)} s`);
-  if (o.removeOutro) parts.push(`outro ${num1(t.duration - c.outroStart)} s`);
+  const d = durs(t);
+  const lab = (k, name) => `${name} ${num1(d[k])} s${isManual(t, k) ? ' ✎' : ''}`;
+  if (o.removeIntro) parts.push(lab('intro', 'intro'));
+  if (o.removeIntro && o.extractTitle) parts.push(lab('title', 'titre'), lab('gap', 'jingle'));
+  if (o.removeOutro) parts.push(lab('outro', 'outro'));
+  if (PARTS.some(({ k }) => isManual(t, k))) parts.push('✎ = ajusté à la main');
   $('#track-meta').textContent = `${fmt(t.duration, 0)} → histoire ${fmt(storyLen(t), 0)}${parts.length ? ' · ' + parts.join(' · ') : ''}`;
   $('#btn-skip').classList.toggle('on', t.skip);
   $('#btn-skip').textContent = t.skip ? 'Exclue' : 'Exclure';
@@ -533,9 +563,12 @@ function renderTrackInfo() {
   $('#btn-validate').innerHTML = S.idx >= a.tracks.length - 1 ? '&#10003; Valider' : '&#10003; Valider &#8250;';
 }
 // Rafraîchit la piste affichée après un changement global.
-function refreshTrack() {
+function refreshTrack(fit = true) {
   renderTrackInfo();
-  if (S.wHead && cur()) { S.wHead.fit(); S.wTail.fit(); resizeWaves(); selectMarker(S.marker); }
+  if (S.wHead && cur()) {
+    if (fit) { S.wHead.fit(); S.wTail.fit(); resizeWaves(); }
+    selectMarker(S.marker);
+  }
 }
 
 $('#track-name').oninput = () => { const t = cur(); t.name = $('#track-name').value; scheduleSave(); };
@@ -637,7 +670,9 @@ $('#btn-skip').onclick = () => {
 $('#btn-reset').onclick = () => {
   const t = cur();
   t.cuts = { ...t.auto.cuts };
+  t.manual = { intro: false, title: false, gap: false, outro: false };
   applyFixed(t);
+  updateParts();
   t.validated = false;
   scheduleSave();
   renderStrip();
@@ -846,6 +881,8 @@ function setMarker(m, val, linkStory = true) {
   if (m === 'storyStart') { c.storyStart = Math.max(c.storyStart, c.titleEnd); c.outroStart = Math.max(c.outroStart, c.storyStart); }
   if (m === 'outroStart') { c.outroStart = Math.max(c.outroStart, c.storyStart); }
   if (t.validated) { t.validated = false; S.album.validated = false; }
+  t.manual = t.manual || { intro: false, title: false, gap: false, outro: false };
+  t.manual[MARKER_PART[m]] = true;
   $('#marker-time').textContent = fmt(c[S.marker]);
   scheduleSave();
   drawAll();

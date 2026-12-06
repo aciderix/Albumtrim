@@ -31,6 +31,18 @@ pub struct TrackState {
     pub skip: bool,
     #[serde(default)]
     pub error: Option<String>,
+    /// Parties ajustées à la main sur cette piste : le découpage de l'album ne les modifie plus.
+    #[serde(default)]
+    pub manual: Manual,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Manual {
+    pub intro: bool,
+    pub title: bool,
+    pub gap: bool,
+    pub outro: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -448,6 +460,7 @@ fn run_analysis(app: &AppHandle, st: &AppState, album: &str) -> Res<AlbumState> 
                 validated: false,
                 skip: error.is_some(),
                 error,
+                manual: Manual::default(),
             }
         })
         .collect();
